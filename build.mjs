@@ -25,7 +25,7 @@ if (process.argv[2] === '--cli') {
   console.log(out); process.exit(0);
 }
 if (web) {
-  const src = ['cli/starcam.mjs', 'core/job.js', 'core/calc.js', ofc, 'web/view.js', 'web/link.js', 'web/app.js', 'web/worker.js', join(pkg, 'camcore.js'), join(pkg, 'camcore_bg.wasm')], name = (f) => f.split(/[\\/]/).pop();
+  const src = ['cli/starcam.mjs', 'core/job.js', 'core/calc.js', ofc, 'web/view.js', 'web/link.js', 'web/app.js', 'web/mcp.js', 'web/worker.js', join(pkg, 'camcore.js'), join(pkg, 'camcore_bg.wasm')], name = (f) => f.split(/[\\/]/).pop();
   // 고친 판이 옛 파일과 섞이지 않게 내용으로 만든 번호를 주소 뒤에 붙인다
   const h = createHash('sha256'); src.forEach((f) => h.update(readFileSync(f))); const v = h.digest('hex').slice(0, 10);
   src.forEach((f) => copyFileSync(f, join(out, name(f))));
