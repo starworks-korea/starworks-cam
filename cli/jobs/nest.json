@@ -1,0 +1,1 @@
+{"drawing": "../../samples/bracket.dxf", "machine": "richauto", "material": "gfrp", "name": "nest", "thick": 3, "ops": [{"kind": "drill", "dia": 6, "tool": 7}, {"kind": "contour", "chains": ["c1"], "depth": "through", "tool": 1}], "nest": {"chains": ["c1"], "sheet": [300, 200], "qty": 12, "gap": 0, "edge": 8}}

@@ -1,0 +1,1 @@
+{"drawing": "../../samples/slot.dxf", "name": "bad_tslot", "thick": 25, "stock": [0, 0, 80, 60], "tools": [{"no": 40, "kind": "tslot", "d": 20, "fl": 6, "z": 6, "neck": 9}], "ops": [{"kind": "slot", "chains": ["c2"], "tool": 40, "depth": -14}], "expect": {"crash": "목이 소재에"}}

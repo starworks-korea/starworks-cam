@@ -1,0 +1,1 @@
+{"drawing":"../../samples/plate.dxf","name":"dyn","thick":15,"ops":[{"kind":"dyn","chains":["c2","c3"],"depth":-10},{"kind":"contour","chains":["c1"],"depth":"through"}]}

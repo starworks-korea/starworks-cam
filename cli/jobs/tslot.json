@@ -1,0 +1,1 @@
+{"drawing":"../../samples/slot.dxf","name":"tslot","thick":25,"stock":[0,0,80,60],"tools":[{"no":40,"kind":"tslot","d":20,"fl":6,"z":6,"neck":9}],"ops":[{"kind":"engrave","chains":["c2"],"tool":4,"depth":-14,"step":3},{"kind":"slot","chains":["c2"],"tool":40,"depth":-14}]}

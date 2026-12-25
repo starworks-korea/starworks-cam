@@ -1,0 +1,1 @@
+{"drawing":"../../samples/letters.dxf","name":"vcarve","thick":10,"ops":[{"kind":"vcarve","chains":["c2","c3","c4"],"depth":-5}]}

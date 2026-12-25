@@ -1,0 +1,1 @@
+{"drawing":"../../samples/plate.dxf","name":"trochoidal","thick":15,"ops":[{"kind":"dyn","chains":["c4"],"depth":-10,"method":"trochoidal"}]}

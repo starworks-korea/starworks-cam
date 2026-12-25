@@ -1,0 +1,1 @@
+{"drawing": "../../samples/plate.dxf", "name": "bad_holder", "thick": 15, "tools": [{"no": 2, "stick": 6, "hold": 32}], "fixtures": "vise", "ops": [{"kind": "pocket", "chains": ["c2", "c3"], "depth": -8, "tool": 2}], "expect": {"crash": "홀더가 소재에"}}

@@ -1,0 +1,1 @@
+{"drawing": "../../samples/plate.dxf", "name": "bad_vise", "thick": 15, "tools": [{"no": 2, "stick": 30, "hold": 32}], "fixtures": "vise", "ops": [{"kind": "contour", "chains": ["c1"], "depth": "through"}], "expect": {"crash": "고정구"}}

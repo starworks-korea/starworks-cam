@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="../icons/cam2d-192.png">
+<title>스타캐드 크래프트 2D CAD CAM</title>
+<noscript><style>#nojs{display:flex!important}</style></noscript>
+<style>
+:root{--ink:#1d2730;--mut:#5b6872;--line:#c9d0d6;--bg:#e8ebee;--pan:#f6f7f8;--card:#fff;--acc:#c8570a;--acc2:#fff1e6;--ok:#1c7a43;--bad:#b3261e;--warn:#8a5a00;color-scheme:light}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.45 "Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;color:var(--ink);background:var(--bg);display:grid;grid-template:44px minmax(0,1fr) 26px/178px minmax(0,1fr) 340px;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:4px;padding:5px 10px}
+button:hover{border-color:#8996a1}
+button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button:disabled{opacity:.45;cursor:default}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+header{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:0 12px;background:#22303b;color:#fff}
+header b{font-size:15px;white-space:nowrap}
+header .tag{font-size:11px;border:1px solid #6d7f8d;border-radius:3px;padding:1px 6px;color:#cfd9e0;white-space:nowrap}
+header .fn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#cfd9e0;padding-left:6px}
+header button{background:#33444f;border-color:#4d606d;color:#fff}
+#menu{background:var(--pan);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#menu h2{margin:0;padding:10px 12px 8px;font-size:12px;color:var(--mut);font-weight:600}
+#menu nav{flex:1;overflow:auto;padding:0 8px}
+#menu nav button{display:block;width:100%;text-align:left;margin:0 0 4px;padding:8px 10px;border-color:transparent;background:transparent}
+#menu nav button:hover{background:var(--card);border-color:var(--line)}
+#menu nav button small{display:block;color:var(--mut);font-size:11px;line-height:1.35}
+#menu .nav2{display:flex;gap:6px;padding:8px}
+#menu .nav2 button{flex:1;padding:6px 4px}
+#menu dl{margin:0;padding:8px 12px 10px;border-top:1px solid var(--line);display:grid;grid-template-columns:auto 1fr;gap:3px 8px;font-size:12px}
+#menu dt{color:var(--mut)}#menu dd{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#stage{position:relative;min-width:0;min-height:0;overflow:hidden;background:#131920}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#ov{pointer-events:none}
+#prompt{position:absolute;left:10px;right:10px;top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:#fff;background:#0d1216e6;border:1px solid #46545f;border-left:4px solid #f08a3c;border-radius:4px;padding:7px 10px}
+#prompt span{flex:1;min-width:180px}
+#prompt button{background:#2b3944;border-color:#51626f;color:#fff}
+#prompt button.pri{background:var(--acc);border-color:var(--acc)}
+#prompt button.on{border-color:#f08a3c;color:#ffc08f}
+#views{position:absolute;right:10px;bottom:10px;display:flex;gap:4px}
+#views button,#play button{background:#1e2932e6;border-color:#46545f;color:#e9eef2;padding:4px 9px}
+#play{position:absolute;left:10px;right:10px;bottom:48px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#0d1216e6;border:1px solid #46545f;border-radius:4px;padding:6px 10px;color:#e9eef2;font-variant-numeric:tabular-nums}
+#play input[type=range]{flex:1;min-width:120px;accent-color:#f08a3c}
+#play select{background:#1e2932;color:#fff;border:1px solid #46545f;border-radius:3px}
+#drop{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;text-align:center;color:#c7d1d9;padding:24px}
+#drop h1{font-size:20px;margin:0;color:#fff}#drop p{margin:0;max-width:440px}
+#drop div{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}#drop button:not(.pri){color:var(--ink)}#drop button{font-size:15px;padding:9px 16px}
+#busy{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#0d1216e6;color:#fff;padding:10px 16px;border-radius:4px;border:1px solid #46545f}
+aside{background:var(--pan);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;padding:9px 2px 7px;white-space:nowrap}
+.tabs button[aria-selected=true]{border-color:var(--acc);font-weight:600;background:var(--card)}
+#panel{flex:1;overflow:auto;padding:10px 12px 20px}
+#panel h3{font-size:13px;margin:14px 0 6px;padding-bottom:3px;border-bottom:1px solid var(--line)}
+#panel h3:first-child{margin-top:0}
+.f{display:grid;grid-template-columns:1fr 128px;gap:5px 8px;align-items:center}
+.f label{color:#35424c}.f label small{color:var(--mut)}
+.f input,.f select,.t input,.t select{width:100%;min-width:0;border:1px solid var(--line);background:var(--card);border-radius:3px;padding:4px 6px}
+.f input[type=number],.t input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
+.f input[type=checkbox]{width:16px;height:16px;justify-self:start;accent-color:var(--acc)}
+.op{border:1px solid var(--line);background:var(--card);border-radius:4px;margin-bottom:6px;padding:7px 8px;display:grid;grid-template-columns:auto 12px 1fr auto;gap:2px 8px;align-items:start}
+.op.cur{border-color:var(--acc);background:var(--acc2)}
+.op i{width:12px;height:12px;border-radius:2px;margin-top:4px}
+.op .nm{background:none;border:0;padding:0;text-align:left;font-weight:600}
+.op .sub{grid-column:3/-1;color:var(--mut);font-size:12px}
+.op .msg{grid-column:3/-1;font-size:12px;color:var(--warn)}.op .msg.bad{color:var(--bad)}
+.op .bt{display:flex;gap:2px}.op .bt button{padding:1px 6px;border-color:transparent;background:transparent}
+.op .bt button:hover{border-color:var(--line)}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.note{color:var(--mut);font-size:12px;margin:6px 0}
+.box{border:1px solid var(--line);border-left:4px solid var(--mut);background:var(--card);padding:8px 10px;margin:8px 0;border-radius:3px}
+.box.ok{border-left-color:var(--ok)}.box.bad{border-left-color:var(--bad)}.box.warn{border-left-color:#d49a1e}
+.box b{display:block}
+.scroll{overflow-x:auto}
+.t{border-collapse:collapse;font-size:12px}.t th{font-weight:600;text-align:left;padding:2px 3px;color:var(--mut);white-space:nowrap}.t td{padding:2px}
+.t input[type=number]{width:62px}.t select{width:86px}
+pre{background:#1b242c;color:#dbe4ea;padding:8px;border-radius:4px;overflow:auto;max-height:46vh;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;margin:6px 0}
+.org{display:grid;grid-template-columns:repeat(3,26px);gap:3px;justify-content:end}.org button{padding:0;height:22px}.org button.on{background:var(--acc);border-color:var(--acc)}
+footer{grid-column:1/-1;display:flex;gap:18px;align-items:center;padding:0 12px;background:#d9dee2;border-top:1px solid var(--line);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+footer .r{margin-left:auto;color:var(--mut);overflow:hidden;text-overflow:ellipsis}
+#toast{position:fixed;left:50%;bottom:44px;transform:translateX(-50%);max-width:min(560px,90vw);background:#2a1512;color:#fff;border-left:4px solid #e2695f;padding:10px 14px;border-radius:4px;z-index:9}
+kbd{font:600 11px ui-monospace,Menlo,Consolas,monospace;border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--mut);background:var(--card)}
+#menu nav kbd{float:right}
+#keys{position:fixed;inset:0;margin:auto;width:min(480px,94vw);height:fit-content;max-height:90vh;overflow:auto;z-index:8;background:var(--card);border:1px solid var(--line);border-top:4px solid var(--acc);border-radius:4px;padding:12px 16px 16px;box-shadow:0 8px 40px #0008}
+#keys h3{margin:0 0 6px;font-size:15px}#keys p{margin:0 0 8px;color:var(--mut)}#keys dl{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:5px 10px;margin:0 0 12px}#keys dd{margin:0}
+[hidden]{display:none!important}
+@media(max-width:900px){body{grid-template:44px 42px minmax(220px,46vh) minmax(0,1fr) 24px/minmax(0,1fr)}#menu{border:0;border-bottom:1px solid var(--line)}#menu h2,#menu dl,#menu small{display:none!important}#menu{flex-direction:row}#menu nav{display:flex;gap:4px;padding:4px}#menu nav button{white-space:nowrap;width:auto;margin:0;padding:4px 8px}#menu .nav2{padding:4px}#menu .nav2 button{white-space:nowrap}aside{border:0}header .tag,header .fn{display:none}header button{white-space:nowrap;padding:4px 8px}header b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:14px}footer .r{display:none}}
+/* 2D CAD 와 같은 모양: 위에 리본, 왼쪽에 설정, 오른쪽에 도면 */
+.cad{--ink:#dcdcdc;--mut:#9aa0a6;--line:#474747;--bg:#1e1e1e;--pan:#2b2b2b;--card:#363636;--acc:#d9691a;--acc2:#4a3222;--ok:#4fbf7d;--bad:#ff8a7d;--warn:#e9b95c;color-scheme:dark;grid-template:34px auto minmax(0,1fr) 24px/340px minmax(0,1fr)}
+.cad u{color:#ffb27a;text-underline-offset:2px}
+.cad header{background:#252525;gap:5px;padding:0 8px}.cad header button{background:var(--card);border-color:var(--line);padding:3px 9px;white-space:nowrap}.cad header .tag{color:var(--mut)}.cad header .fn{font-size:12px}
+#mode{display:flex}#mode button{border-radius:0;margin-left:-1px}#mode button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}#mode button[aria-pressed=true] u{color:#fff}
+.cad #menu{grid-column:1/-1;display:block;border:0;border-bottom:1px solid var(--line);background:#333}
+.cad #menu nav{display:flex;flex-wrap:wrap;padding:0;overflow:visible}
+#menu .g{border-right:1px solid #222;display:flex;flex-direction:column}#menu .g div{flex:1;padding:5px 6px 4px;display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,auto);gap:1px 3px}#menu .g b{font-size:11px;font-weight:400;color:var(--mut);text-align:center;background:#2b2b2b;border-top:1px solid #222;padding:1px 6px}
+.cad #menu nav button{width:auto;margin:0;padding:4px 9px;border-color:transparent;background:transparent;white-space:nowrap}.cad #menu nav button:hover{background:#454545;border-color:var(--line)}
+.cad aside{grid-column:1;border:0;border-right:1px solid var(--line)}.cad main{grid-column:2;grid-row:3}
+.cad .f label{color:var(--ink)}.cad footer{background:#252525}.cad .op.cur .sub{color:#c9b8ab}.cad #drop button:not(.pri){color:var(--ink)}
+.cad .tabs button{padding:8px 1px 6px;font-size:12px}
+#views{flex-wrap:wrap;justify-content:flex-end;left:10px;pointer-events:none}#views button{pointer-events:auto;padding:3px 7px;font-size:12px}#views button.on{background:var(--acc);border-color:var(--acc)}#views button.on u{color:#fff}#views i{width:6px}
+@media(max-width:900px){.cad{grid-template:34px auto minmax(170px,44fr) minmax(0,56fr) 22px/minmax(0,1fr)}
+.cad header b,.cad header .tag{display:none}.cad header .fn{display:block}.cad #menu .g{flex-direction:row;border:0;width:100%;align-items:center}.cad #menu .g div{display:flex;flex-wrap:wrap;gap:0;padding:0 2px}.cad #menu .g b{order:-1;width:72px;background:none;border:0;text-align:left}.cad #menu nav button{padding:3px 6px}
+.cad main,.cad aside{grid-column:1;grid-row:auto}.cad aside{border:0;border-top:1px solid var(--line)}.cad footer .r{display:none}#play{bottom:74px}}
+</style>
+</head>
+<body class="cad">
+<div id="nojs" style="display:none;position:fixed;inset:0;z-index:99;background:#fff;align-items:center;justify-content:center;padding:24px;font-size:18px;text-align:center">미리보기에서는 CAM이 움직이지 않습니다. 이 파일을 내려받아 크롬에서 열어 주십시오.</div>
+<header><b>스타캐드 크래프트 2D CAD CAM</b><div id="mode" role="group" aria-label="화면 전환" hidden><button data-m="cad">CAD</button><button data-m="cam">CAM</button><button data-m="split">나란히</button></div><span class="tag">시험판 0.4</span><span class="fn" id="fn"></span><button id="bundo" title="되돌리기 (Ctrl+Z)">되돌리기</button><button id="bopen">열기</button><button id="bsave" title="작업 저장 (Ctrl+S)">작업 저장</button><button id="bkeys" title="단축키 보기 (?)">단축키</button></header>
+<section id="menu" aria-label="메뉴"><nav id="mn"></nav></section>
+<main id="stage"><canvas id="cv"></canvas><canvas id="ov"></canvas>
+<div id="drop"><h1>도면을 열어 시작합니다</h1><p>2D CAD 에서 저장한 DXF·DWG 나 STEP·STL 모델을 이 화면에 끌어다 놓아도 됩니다. 파일은 이 컴퓨터 안에서만 처리합니다.</p><div><button class="pri" id="d1">도면·모델 열기</button><button id="d2">예제 판재</button><button id="d3">예제 인장 시편</button><button id="d4">예제 입체 홈</button></div></div>
+<div id="prompt" hidden></div><div id="play" hidden></div>
+<div id="views"><button data-n="이동" data-h="pan">이동</button><button data-n="돌리기" data-h="orbit">돌리기</button><button data-n="확대">확대</button><button data-n="축소">축소</button><button data-n="화면 맞춤">화면 맞춤</button><i></i><button data-n="위">위</button><button data-n="앞">앞</button><button data-n="오른쪽">오른쪽</button><button data-n="왼쪽">왼쪽</button><button data-n="뒤">뒤</button><button data-n="입체">입체</button></div>
+<div id="busy" hidden></div></main>
+<aside><div class="tabs" role="tablist"><button role="tab" data-t="ops">작업 목록</button><button role="tab" data-t="par">설정값</button><button role="tab" data-t="tools">공구표</button><button role="tab" data-t="nc">NC</button></div><div id="panel"></div></aside>
+<footer><span id="xy">X 0.000  Y 0.000</span><span id="info"></span><span class="r" id="st"></span></footer>
+<div id="keys" role="dialog" aria-label="단축키" hidden></div>
+<div id="toast" role="alert" hidden></div>
+<input type="file" id="file" hidden accept=".dxf,.dwg,.stp,.step,.stl,.igs,.iges,.obj,.3mf,.swcam">
+<!--BUILD-->
+<script src="job.js"></script>
+<script src="view.js"></script>
+<script src="link.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

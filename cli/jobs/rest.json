@@ -1,0 +1,1 @@
+{"drawing": "../../samples/letters.dxf", "name": "rest", "thick": 10, "ops": [{"kind": "pocket", "chains": ["c5"], "depth": -5, "tool": 2}, {"kind": "pocket", "chains": ["c5"], "rest": true, "tool": 31}], "tools": [{"no": 31, "kind": "flat", "d": 3, "z": 2, "fl": 12}], "expect": {"left": 3.6}}

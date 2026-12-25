@@ -1,0 +1,2 @@
+{"drawing":"../../samples/plate.dxf","name":"thread","thick":15,"tools":[{"no":30,"kind":"thread","d":3.2,"name":"THREAD MILL","z":3,"fl":18,"pitch":1}],
+ "ops":[{"kind":"drill","dia":5},{"kind":"thread","dia":5,"thread":[6,1]}]}

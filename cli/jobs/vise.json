@@ -1,0 +1,1 @@
+{"drawing":"../../samples/plate.dxf","name":"vise","thick":15,"tools":[{"no":2,"stick":30,"hold":32}],"fixtures":"vise","ops":[{"kind":"pocket","chains":["c2","c3"],"depth":-8,"tool":2}]}

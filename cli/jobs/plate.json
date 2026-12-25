@@ -1,0 +1,1 @@
+{"drawing":"../../samples/plate.dxf","thick":15,"ops":[{"kind":"face"},{"kind":"pocket","chains":["c2","c3"],"depth":-8},{"kind":"drill","dia":5},{"kind":"contour","chains":["c1"],"depth":"through"}]}

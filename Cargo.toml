@@ -1,0 +1,27 @@
+# 스타캐드 크래프트 CAM 계산부
+[package]
+name = "camcore"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cavalier_contours = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+encoding_rs = "0.8"
+wasm-bindgen = "=0.2.130"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+[workspace]
+
+[profile.dev]
+opt-level = 2
+debug = 1
