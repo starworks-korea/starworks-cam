@@ -181,10 +181,13 @@ pub struct Machine {
     pub travel: [f64; 3],
     pub rapid: f64,
     pub tool_change: f64,
+    /// 연속 정격 출력 kW 와 그 출력이 나오기 시작하는 회전수 (아래에서는 회전수에 비례해 준다)
+    pub power: f64,
+    pub rpm_base: f64,
 }
 impl Default for Machine {
     fn default() -> Self {
-        Machine { post: "fanuc".into(), name: String::new(), rpm_max: 8000.0, travel: [1350.0, 670.0, 650.0], rapid: 24000.0, tool_change: 6.0 }
+        Machine { post: "fanuc".into(), name: String::new(), rpm_max: 8000.0, travel: [800.0, 450.0, 510.0], rapid: 30000.0, tool_change: 6.0, power: 11.0, rpm_base: 1500.0 }
     }
 }
 

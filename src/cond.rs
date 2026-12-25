@@ -88,6 +88,9 @@ pub fn suggest(p: &Project, t: &Tool, op: &Op) -> Cond {
     c.fp = r5(c.f * 0.3);
     // 동력 kW
     c.load = c.step * c.over * c.f * m.kc / 6.0e7;
+    // 시작값이 주축 한도의 90 % 를 넘으면 한 번에 깊이를 줄인다
+    let cap = 0.9 * limit(p, c.s);
+    if c.load > cap && c.step > 0.1 { let s = (c.step * cap / c.load * 10.0).floor().max(1.0) / 10.0; c.load *= s / c.step; c.step = s }
     let _ = m.wood;
     c
 }
@@ -108,9 +111,12 @@ pub fn load(p: &Project, t: &Tool, op: &Op) -> Option<f64> {
     Some(ap * ae * op.f * kc / 6.0e7)
 }
 
-/// 넘으면 저장 전에 막는 기준: 공구 굽힘 한도 100 %, 동력 12 kW(15 kW 의 80 %)
+/// 이 회전수에서 쓸 수 있는 동력 kW
+fn limit(p: &Project, s: f64) -> f64 { 0.8 * p.machine.power * (s.min(p.machine.rpm_max) / p.machine.rpm_base.max(1.0)).min(1.0) }
+
+/// 넘으면 저장 전에 막는 기준: 공구 굽힘 한도 100 %, 연속 정격 출력의 80 %(낮은 회전수에서는 토크 한도)
 pub fn over(p: &Project, t: &Tool, op: &Op) -> Option<String> {
     let v = load(p, t, op)?;
     if p.machine.post == "richauto" { (v > 1.0).then(|| format!("공구 부하가 한도의 {:.0} % 입니다. 공구가 부러질 수 있으니 이송이나 한 번에 깊이를 줄여 주십시오.", v * 100.0)) }
-    else { (v > 12.0).then(|| format!("예상 동력 {v:.1} kW 가 기준 12 kW 를 넘습니다. 이송이나 한 번에 깊이를 줄여 주십시오.")) }
+    else { let c = limit(p, op.s); (v > c).then(|| format!("예상 동력 {v:.1} kW 가 회전수 {:.0} 에서의 기준 {c:.1} kW 를 넘습니다. 이송이나 한 번에 깊이를 줄여 주십시오.", op.s)) }
 }

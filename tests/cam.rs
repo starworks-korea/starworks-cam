@@ -271,6 +271,21 @@ fn overload_warns() {
 }
 
 #[test]
+fn mill_power_follows_spindle_speed() {
+    // DNM 4500: 연속 11 kW, 낮은 회전수에서는 토크 한도로 줄어든다
+    let mut p = proj([0.0, 0.0, 100.0, 60.0], 20.0, "fanuc");
+    assert_eq!(p.machine.travel, [800.0, 450.0, 510.0]);
+    p.material = "s45c".into();
+    let no = p.tools.iter().find(|t| t.kind == "face").unwrap().no;
+    let mut o = Op { id: 1, tool: no, kind: "face".into(), depth: -3.0, ..Default::default() };
+    let s = camcore::cond::suggest(&p, p.tool(no).unwrap(), &o);
+    (o.s, o.f, o.step, o.over) = (s.s, s.f, s.step, s.over);
+    assert!(camcore::cond::over(&p, p.tool(no).unwrap(), &o).is_none(), "{s:?}");
+    o.f *= 4.0;
+    assert!(camcore::cond::over(&p, p.tool(no).unwrap(), &o).unwrap().contains("동력"));
+}
+
+#[test]
 fn metre_drawing_keeps_numbers() {
     let dxf = |u: i32| format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n{u}\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\nA1\n8\n0\n10\n0\n20\n0\n11\n40\n21\n0\n0\nENDSEC\n0\nEOF\n");
     for (u, len, metre) in [(4, 40.0, false), (6, 40.0, true), (1, 1016.0, false)] {
