@@ -5,12 +5,14 @@ import {estlcamM6,estlcamToolNote,estlcamEquipment} from './estlcam-options.js';
 import {machineHolderResultMatches} from '../machines/machine-tool.js';
 import {tappingMachineKey} from '../machines/machine-profile.js';
 import {assertTapPost} from '../cam/2d/tapping.js';
-import {needsDrillPilot} from '../cam/2d/drilling.js';
+import {isFlatDrill,needsDrillPilot} from '../cam/2d/drilling.js';
+import {assertVerticalProfileMotion} from '../cam/2d/profile-2d.js';
+import {sameDrillSetup,singlePartXYZ} from '../cam/2d/future-drill-caps.js';
 import {assertFormSequence,formSequenceError} from '../cam/3d/form-program.js';
 import {assertJointSequence} from '../cam/2d/dovetail-trace.js';
 import {cutterProfile,getToolReach,isLateralForm} from '../tools/cutter.js';
 import {stockMargins,stockBottom} from '../geometry/stock.js';
-import {assertDovetailMotion,assertThreeAxisExport,postOperationLines,ncTextChunks,resolveOrigin,workAxes,toWork} from '../cam/engine.js';
+import {assertDovetailMotion,assertFlatDrillMotion,assertThreeAxisExport,postOperationLines,ncTextChunks,resolveOrigin,workAxes,toWork,validate} from '../cam/engine.js';
 import {validatedPathArcs,mach3ArcPlane} from '../cam/arc-motion.js';
 import {getPostProcessor,ncCommentLines,manualPauseLines,checkPostOptions,coolantLines,ncOutputFormat} from './post-processors.js';
 import {ncDefaultNames,ncTranslator,ncToolName,ncOperationName} from './nc-language.js';
@@ -21,15 +23,53 @@ export function usesPreviousPlanarHeight(p){return p?.operation==='contours2d'&&
 export function usesPreviousStock(p){return p?.operation==='adaptive3d'&&p.restMachining===true;}
 export function usesPlanarWallStock(p){return p?.operation==='contours2d';}
 export function usesMachiningDependencies(p){return usesPlanarWallStock(p)||usesPreviousStock(p)||p?.rotaryFinish?.useRest===true;}
+function usesDrillPlans(p){
+ return p?.areaMode==='faces'&&['contours2d','adaptive3d'].includes(p.operation)&&singlePartXYZ(p);
+}
+// An edited operation has a detached preview. If the sequence invalidated
+// its saved cut, that copy must not be saved back over the pending result.
+export function machiningPreviewInvalidated(p,entries,editingId){
+ return usesMachiningDependencies(p)||editingId!==null&&usesDrillPlans(p)&&!entries.find(e=>e.id===editingId)?.result;
+}
+// Only saved intent flows backwards. Inherited setup rows are result-only
+// predecessors. Never inspect a later path or require it to be calculated.
+function plannedDrills(p,entries,index,model){
+ if(!usesDrillPlans(p)||!entries[index]||index===entries.length-1||model?.assemblyParts||model?.dxf)return [];
+ const ids=new Set();
+ for(const entry of entries){
+  if(entry.id==null||ids.has(entry.id))return [];
+  ids.add(entry.id);
+ }
+ const current=entries[index],plans=[];
+ for(const entry of entries.slice(index+1)){
+  if(entry.setupId!==current.setupId||entry.workOffset!==current.workOffset)break;
+  const d=entry.parameters;
+  if(entry.needsAreaReview||entry.disabled||entry.hidden||entry.excluded||entry.enabled===false||!d||d.operation!=='drill'||d.tool!=='drill'||
+     (d.drillKind??'twist')!=='twist'||!['simple','peck'].includes(d.drillCycle)||!singlePartXYZ(d)||
+     (d.areaMode??'stock')!=='stock'||!Array.isArray(d.drillHoles)||!d.drillHoles.length||!sameDrillSetup(p,d))continue;
+  // A bad future operation must neither authorize a cut nor block the
+  // conservative calculation. The engine validates again against its mesh.
+  if(model)try{validate(d,model);}catch{continue;}
+  plans.push(d);
+ }
+ return plans;
+}
+function drillPlanKey(p,entries,index,model){
+ return JSON.stringify(plannedDrills(p,entries,index,model).map(d=>[
+  d.diameter,d.drillAngle,d.drillCycle,d.limitTopRef,d.limitTopOffset,d.limitBottomRef,d.limitBottomOffset,d.drillHoles
+ ]));
+}
 // The physical sequence includes unchecked entries: visibility/export selection
 // does not change the stock the programmer says will precede this operation.
 // Context is transient worker input, never nested into project parameters.
-export function prepareMachiningContext(p,entries,operationId=null){
+export function prepareMachiningContext(p,entries,operationId=null,model=null){
  const planar=usesPlanarWallStock(p);
- if(!usesPreviousStock(p)&&!planar)return {};
+ if(!usesPreviousStock(p)&&!planar&&!usesDrillPlans(p))return {};
  const index=operationId===null?entries.length:entries.findIndex(entry=>entry.id===operationId);
  if(index<0)throw Error('Operação não encontrada na sequência.');
- if(index===0){if(planar)return {previousOperations:[]};throw Error('Usar estoque das operações anteriores exige pelo menos uma operação anterior calculada.');}
+ const futureDrills=plannedDrills(p,entries,index,model),context=futureDrills.length?{futureDrills}:{};
+ if(!usesPreviousStock(p)&&!planar)return context;
+ if(index===0){if(planar)return {...context,previousOperations:[]};throw Error('Usar estoque das operações anteriores exige pelo menos uma operação anterior calculada.');}
  const label=planar?'Proteção das paredes':'Estoque restante';
  const before=entries.slice(0,index),first=before[0]?.result;
  for(const entry of before){
@@ -38,7 +78,7 @@ export function prepareMachiningContext(p,entries,operationId=null){
   const o=r.origin??resolveOrigin(r.modelSize,r.p),currentOrigin=resolveOrigin(r.modelSize,p);
   if(stockMargins(r.p).some((value,i)=>value!==stockMargins(p)[i])||(r.p.bottomMargin??0)!==(p.bottomMargin??0)||r.p.top!==p.top||JSON.stringify(workAxes(o))!==JSON.stringify(workAxes(currentOrigin))||o.position.some((value,i)=>Math.abs(value-currentOrigin.position[i])>1e-9)||r.modelSize.some((value,i)=>value!==first.modelSize[i])||(r.orientation??[0,0,0]).some((value,i)=>Math.abs(value-(first.orientation?.[i]??0))>1e-9))throw Error(label+': a operação “'+entry.name+'” usa outra montagem. Recalcule as operações no mesmo bloco e G54.');
  }
- return {previousOperations:before.map(({id,name,result})=>({id,name,result}))};
+ return {...context,previousOperations:before.map(({id,name,result})=>({id,name,result}))};
 }
 // Read the actual exported cutting geometry, excluding safe moves. In vertical
 // planes an arc can reach lower than either endpoint, so include its extremum.
@@ -102,9 +142,14 @@ export function invalidateMachiningDependencies(next,previous,changedIds=[]){
    if(usesMachiningDependencies(parameters(entry))){
     const oldBefore=previous.slice(0,savedIndex);
     if(oldBefore.length!==index||done.some((before,i)=>before.id!==oldBefore[i]?.id||changedEntry(before,oldBefore[i])))reason=usesPlanarWallStock(parameters(entry))?'Estoque das paredes alterado. Recalcule o acabamento.':'Estoque das operações anteriores alterado. Recalcule o desbaste restante.';
-   }else if(usesPreviousPlanarHeight(parameters(entry))){
-    const before=done[index-1],oldBefore=previous[savedIndex-1];
-    if((before?.id??null)!==(oldBefore?.id??null)||before&&changedEntry(before,oldBefore))reason='Altura da operação anterior alterada. Recalcule o acabamento.';
+   }
+   // Compare intent before the forward stock cascade. Recalculating a drill
+   // with unchanged parameters never feeds back into the roughing pass.
+   const p=parameters(entry);
+   if(!reason&&entry.result&&usesDrillPlans(p)){
+    const model=entry.result.modelSize?{size:entry.result.modelSize}:null;
+    if(drillPlanKey(p,previous,savedIndex,model)!==drillPlanKey(p,next,index,model))
+     reason='Furação posterior alterada. Recalcule o desbaste.';
    }
   }
   if(reason){changed.add(entry.id);done.push({...entry,result:null,staleReason:reason});}else done.push(entry);
@@ -120,7 +165,13 @@ export function toolSignature(p){return [p.tool,p.diameter,p.flute,getToolReach(
   p.formProfile.neck?.diameter,p.formProfile.neck?.height,p.formProfile.bearing?.position,p.formProfile.bearing?.diameter,p.formProfile.bearing?.height]:p.tool==='barrel'?[p.cornerRadius,p.barrelRadius,p.tipDiameter,p.shankDiameter]:['bull','roundover'].includes(p.tool)?[p.cornerRadius,p.shankDiameter]:p.tool==='tapered-flat'?[p.taperAngle,p.shankDiameter]:p.tool==='face-mill'?[p.leadAngle,p.bodyDiameter,p.bodyLength,p.shankDiameter]:['t-slot','keyhole'].includes(p.tool)?[p.neckDiameter,p.neckLength,p.shankDiameter,!!p.neckCutting,!!p.keyholePlunge]:p.tool==='dovetail'?[p.dovetailAngle,p.neckDiameter,p.neckLength,p.shankDiameter]:p.tool==='vbit'?[p.vAngle,p.tipDiameter]:p.tool==='tapered-ball'?[p.taperAngle]:p.tool==='drill'?[p.drillAngle,...(p.drillKind&&p.drillKind!=='twist'?[p.drillKind,p.drillTipDiameter,p.drillPilotAngle,p.drillPilotLength,p.shankDiameter]:[])]:[])].join(':');}
 // T numbers are labels in operation-local snapshots, not unique tool records.
 // A different physical cutter still requires a manual change when T is reused.
-export function requiresToolChange(previousEntry,nextEntry){return !!previousEntry&&!!nextEntry&&(previousEntry.toolNumber!==nextEntry.toolNumber||toolSignature(previousEntry.result?.p??previousEntry.parameters)!==toolSignature(nextEntry.result?.p??nextEntry.parameters));}
+export function requiresToolChange(previousEntry,nextEntry){
+ if(!previousEntry||!nextEntry)return false;
+ if(previousEntry.toolNumber!==nextEntry.toolNumber)return true;
+ const a=previousEntry.result?.p??previousEntry.parameters,b=nextEntry.result?.p??nextEntry.parameters;
+ const signature=isFlatDrill(a)||isFlatDrill(b)?controllerToolSignature:toolSignature;
+ return signature(a)!==signature(b);
+}
 function stockDependency(result){return usesPreviousStock(result?.p)?result.restMachining:result?.contours?.wallClearance?.source==='previous-operations'&&result.contours.wallClearance.resolution!=null?result.contours.wallClearance:null;}
 export function createProgram(entries){
  // The tree keeps a single editable Trace. Executable programs expose both
@@ -421,6 +472,10 @@ export function programDwellUnit(operations){
 }
 
 export function assertProgramMotion(program){
+ for(const {result} of program.operations){
+  assertFlatDrillMotion(result);
+  assertVerticalProfileMotion(result);
+ }
  assertPilotSequence(program);
  assertThreeAxisExport(program);
  const sequence=toolFileSequences.get(program.operations)??program.operations;
@@ -428,7 +483,7 @@ export function assertProgramMotion(program){
  assertFormSequence(sequence);
  for(const {result} of program.operations)if(result?.dovetailTrace||result?.formLateral||isLateralForm(result?.p)||['dovetail','t-slot','keyhole'].includes(result?.p?.tool))assertDovetailMotion(result);
 }
-export function* programGcodeLines(program,options={}){
+export function* programGcodeLines(program,options={},ncBatch){
  const post=getPostProcessor(options.postProcessor);
  if(post.custom){yield* customProgramLines([{program,workOffset:options.workOffset??'G54'}],post.profile,{...options,single:false});return;}
  if(extraPositioning(options)){
@@ -459,9 +514,9 @@ export function* programGcodeLines(program,options={}){
  // export before yielding any NC, including when a later operation is invalid.
  for(const entry of program.operations)if(!Number.isInteger(entry.toolNumber)||entry.toolNumber<1||entry.toolNumber>255)throw Error(`Mach3: número de ferramenta fora do intervalo 1 a 255: T${entry.toolNumber} (“${entry.name}”). Altere o número da ferramenta nessa operação antes de exportar M6.`);
  if(options.outputUnit==='in')for(const line of machProgramLines(program,post,false,options)){/* Preflight. */}
- yield* machProgramLines(program,post,false,options);
+ yield* machProgramLines(program,post,false,options,ncBatch);
 }
-function* machProgramLines(program,post,manual,{language,setupDrillDwellUnit:setupUnit,outputUnit}){
+function* machProgramLines(program,post,manual,{language,setupDrillDwellUnit:setupUnit,outputUnit},ncBatch){
  const format=ncOutputFormat({outputUnit}),raw=v=>format.inch?format.description(v):v;
  const drillDwellUnit=post.id==='mach3'?(programDwellUnit(program.operations)??setupUnit):undefined;
  const mach4=post.id==='mach4',tr=ncTranslator(language,ncProgramMessages);
@@ -503,7 +558,7 @@ function* machProgramLines(program,post,manual,{language,setupDrillDwellUnit:set
    yield* [comment('first',toolNumber),comment('select',toolNumber,post.name.toUpperCase()),`T${toolNumber}`];
   }
   // Every operation ends at the shared safe Z with M5. Only the program ends M30.
-  for(const line of postOperationLines(r,{postProcessor:post.id,language,drillDwellUnit,outputUnit},true))if(line!=='M30')yield line;
+  for(const line of postOperationLines(r,{postProcessor:post.id,language,drillDwellUnit,outputUnit},true,ncBatch))if(line!=='M30')yield line;
  }
  yield 'M30';
 }

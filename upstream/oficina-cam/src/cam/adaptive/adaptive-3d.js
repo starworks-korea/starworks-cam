@@ -1,6 +1,7 @@
 import {recordRoughingRegions,orderRoughingPockets} from './adaptive-pocket-order.js';
 import {addSpatialLeads,spatialLeadPreferences} from '../leads/spatial-leads.js';
 import {createTransferGrid} from '../link-kernel.js';
+import {squaredBoundaryDistance} from '../boundary-distance.js';
 import {createConventionalGrid} from '../conventional-kernel.js';
 import {adaptive3DMotion} from './adaptive-3d-motion.js';
 import {stockMargins} from '../../geometry/stock.js';
@@ -8,13 +9,14 @@ import {cutterProfile,validateSpecialMill} from '../../tools/cutter.js';
 import {createEngagementRoughing,validateEngagementRoughing} from './adaptive-3d-load.js';
 import {planHybridLevel} from './adaptive-hybrid.js';
 import {createAdaptiveGeometry} from './adaptive-geometry.js';
-import {visitAdaptiveFronts} from './adaptive-order.js';
+import {checkRoughingSteps,visitAdaptiveFronts} from './adaptive-order.js';
 import {fitMach3Arcs} from '../arc-motion.js';
 import {refineAdaptiveContour} from './adaptive-contour-refinement.js';
 import {compactAdaptiveAirMoves} from './adaptive-links.js';
 import {smoothAdaptiveCorners} from './adaptive-corners.js';
 import {adaptiveFrontIsolines,smoothAdaptiveFront,adaptiveClearanceBound} from './adaptive-fronts.js';
 import {createRestStock} from '../3d/rest-stock.js';
+import {createFaceSideEntry} from '../face-side-entry.js';
 
 // Both roughing strategies share sections, stock limits and transfer heights.
 // Legacy projects keep the original offset contours unless explicitly opted in.
@@ -40,13 +42,6 @@ export function validateAdaptive3D(p){
  if(!Number.isFinite(p.adaptiveRampAngle)||p.adaptiveRampAngle<=0||p.adaptiveRampAngle>10)throw Error('Ângulo da rampa: maior que zero e até 10°.');
 }
 
-function adaptive3DDistance(mask,nx,ny){
- const field=Float64Array.from(mask,v=>v?1e12:0),n=Math.max(nx,ny),f=new Float64Array(n),d=new Float64Array(n),v=new Int32Array(n),z=new Float64Array(n+1);
- const transform=count=>{let k=0;v[0]=0;z[0]=-Infinity;z[1]=Infinity;for(let q=1;q<count;q++){let s;do{s=((f[q]+q*q)-(f[v[k]]+v[k]*v[k]))/(2*(q-v[k]));if(s<=z[k])k--;else break;}while(k>=0);k++;v[k]=q;z[k]=s;z[k+1]=Infinity;}k=0;for(let q=0;q<count;q++){while(z[k+1]<q)k++;d[q]=(q-v[k])**2+f[v[k]];}};
- for(let y=0;y<ny;y++){for(let x=0;x<nx;x++)f[x]=field[y*nx+x];transform(nx);for(let x=0;x<nx;x++)field[y*nx+x]=d[x];}
- for(let x=0;x<nx;x++){for(let y=0;y<ny;y++)f[y]=field[y*nx+x];transform(ny);for(let y=0;y<ny;y++)field[y*nx+x]=d[y];}return field;
-}
-
 // Fixture fronts may not project onto the original STL boundary. Preserve
 // their grid-derived shape but remove redundant points within the operation
 // tolerance. Each accepted chord is checked against both the STL and mounted
@@ -65,7 +60,7 @@ function compactFixtureFront(row,tolerance,safeModel){
  return row.filter((_,i)=>keep[i]);
 }
 
-export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,previousOperations,fixtureObstacles,linkTiming},progress=()=>{}){
+export function generateAdaptive3D(model,p,{grid,area,selection,origin,limits,geometry,previousOperations,fixtureObstacles,linkTiming},progress=()=>{}){
  validateAdaptive3D(p);
  const controlled=p.adaptiveEngagement===true;
  const preferences=p.leads?.enabled?spatialLeadPreferences(model,p):null;
@@ -126,7 +121,7 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
  }
  if(restStock&&limits.assumesClearedAbove)for(let k=0;k<n;k++)if(selected[k]&&Number.isFinite(initial[k])&&modelHeight[k]+p.allowance<top-.001&&initial[k]>top+1e-8)throw Error('Há material remanescente acima do limite superior. Inclua as operações que o removem ou eleve esse limite antes de calcular os resíduos.');
  if(controlled&&coverage)coverage.seed(initial,stockCell);
- const selectionDistance=native?native.seed(initial,modelHeight,stockCell,selected):meshAdaptive&&area?Float64Array.from(adaptive3DDistance(selected,nx,ny),value=>Math.sqrt(value)*h):null,selectionClearance=(x,y)=>selectionDistance?adaptiveClearanceBound(selectionDistance,nx,ny,h,x0,y0,x,y):Infinity;
+ const selectionDistance=native?native.seed(initial,modelHeight,stockCell,selected):meshAdaptive&&area?Float64Array.from(squaredBoundaryDistance(selected,nx,ny),value=>Math.sqrt(value)*h):null,selectionClearance=(x,y)=>selectionDistance?adaptiveClearanceBound(selectionDistance,nx,ny,h,x0,y0,x,y):Infinity;
  const adaptiveBoundarySweeps=meshAdaptive&&!controlled&&!native?Array.from({length:n},()=>[]):null;
  const indexAt=(x,y)=>{const i=Math.floor((x-x0)/h),j=Math.floor((y-y0)/h);return i<0||j<0||i>=nx||j>=ny?-1:j*nx+i;};
  const hashSize=Math.max(core,h),hash=new Map(),bucket=(x,y)=>Math.floor(x/hashSize)+','+Math.floor(y/hashSize);
@@ -171,6 +166,8 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
  const corners={smoothedCorners:0,blockedCorners:0,reducedSegments:0,minimumFeedFactor:1,maxDeviation:0};
  const rounded=point=>{const axes=origin.axes??[[1,0,0],[0,1,0],[0,0,1]],delta=point.map((v,i)=>v-origin.position[i]),work=axes.map(axis=>Number(axis.reduce((sum,v,i)=>sum+v*delta[i],0).toFixed(3)));return origin.position.map((v,i)=>v+work.reduce((sum,n,j)=>sum+n*axes[j][i],0));};
  const twoPi=2*Math.PI;
+ const sideEntry=createFaceSideEntry(model,p,limits,rounded,fixtureObstacles,selection);
+ const sideGeometry=sideEntry?(geometry??createAdaptiveGeometry(model,p)):null;
  const remember=(row,arcs=[])=>{let arcIndex=0;for(let i=0;i<row.length;i++){while(arcIndex<arcs.length&&arcs[arcIndex].end<i)arcIndex++;const arc=arcs[arcIndex];if(arc&&i>arc.start&&i<arc.end)continue;const a=row[i],key=Math.floor(a[0]/h)+','+Math.floor(a[1]/h),old=anchors.get(key);if(!old||a[2]<old[2])anchors.set(key,a);}};
  // Remaining heights are conservative: only fully swept cells are lowered.
  // Inflating the capsule by half a cell diagonal includes every cell touched
@@ -238,7 +235,7 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
   const modelDistance=levelGeometry?.distanceAt??((x,y)=>levelGeometry.query(x,y).distance);
   const blocked=(controlled&&levelGeometry?.collides)||((a,b,required)=>levelGeometry.segmentClearance(a,b)<required);
   const threshold=r+p.allowance+diag+.004,layer=native?.layer(mask,fresh,threshold,z);
-  const distance=layer?.distance??Float64Array.from(adaptive3DDistance(mask,nx,ny),value=>Math.sqrt(value)*h),clearance=(x,y)=>Math.min(meshAdaptive?Math.min(modelDistance(x,y),selectionClearance(x,y)):adaptiveClearanceBound(distance,nx,ny,h,x0,y0,x,y),fixtureObstacles?fixtureObstacles.clearanceAt(x,y,z)+r+p.allowance:Infinity);
+  const distance=layer?.distance??Float64Array.from(squaredBoundaryDistance(mask,nx,ny),value=>Math.sqrt(value)*h),clearance=(x,y)=>Math.min(meshAdaptive?Math.min(modelDistance(x,y),selectionClearance(x,y)):adaptiveClearanceBound(distance,nx,ny,h,x0,y0,x,y),fixtureObstacles?fixtureObstacles.clearanceAt(x,y,z)+r+p.allowance:Infinity);
   const safeModel=(row,extra=0)=>{if(fixtureObstacles){for(let i=1;i<row.length;i++)if(!fixtureObstacles.segmentClear(row[i-1],row[i],extra))return false;}if(meshAdaptive){for(let i=1;i<row.length;i++){const a=row[i-1],b=row[i];if(blocked(a,b,r+p.allowance+.004+extra))return false;if(selectionDistance){if(native){if(!native.safe(a,b,r,p.allowance,extra))return false;continue;}const length=Math.hypot(b[0]-a[0],b[1]-a[1]),parts=Math.max(1,Math.ceil(length/Math.min(h/2,r/4))),margin=length/parts/2+.004+extra;for(let k=0;k<=parts;k++){const t=k/parts;if(selectionClearance(a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]))<r+p.allowance+margin)return false;}}}return true;}
    if(native&&!fixtureObstacles){
     for(let i=1;i<row.length;i++)if(!native.safe(row[i-1],row[i],r,p.allowance,extra))return false;
@@ -264,6 +261,7 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
    const points=[row[0]],keep=[];
    for(let i=1;i<row.length;i++){
     const a=row[i-1],b=row[i],parts=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/Math.min(h,core/2,p.adaptiveLoad)));
+    checkRoughingSteps(parts);
     for(let k=1;k<=parts;k++){const point=a.map((v,axis)=>v+(b[axis]-v)*k/parts),needed=restNeedsCut(points.at(-1),point);keep.push(needed);points.push(point);restStats[needed?'retainedSegments':'omittedSegments']++;}
    }
    if(keep.every(Boolean))return [{row,closed}];
@@ -305,7 +303,7 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
     const x=x0+(k%nx+.5)*h,y=y0+(Math.floor(k/nx)+.5)*h;
     return clearance(x,y)>=r+p.allowance+.004?0:1;
    });
-   const reach=adaptive3DDistance(centers,nx,ny);
+   const reach=squaredBoundaryDistance(centers,nx,ny);
    const contact='Verificando o contato da fresa no Adaptativo 3D…';
    // The hybrid pass also checks the junctions of the emitted segments.
    const contactShare=hybrid ? .65 : 1;
@@ -325,10 +323,26 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
    continue;
   }
   const maxLead=Math.max(2*r,3*p.adaptiveLoad+2*diag),minOffset=r+p.allowance+2*diag+.006;
-  const helixAt=center=>{
+  const pilotAt=center=>{
    if(clearance(center[0],center[1])<r+orbit+p.allowance+.008)return false;
+   const polygon=Array.from({length:circleSteps},(_,i)=>{const a=-i*twoPi/circleSteps;return [center[0]+orbit*Math.cos(a),center[1]+orbit*Math.sin(a),z];});
+   if(sideEntry&&level.kind==='main'){
+    // Retain the entire bottom lap and its original endpoint. The same
+    // inscribed disk is then valid for later landings and stock replay.
+    const lap=[...polygon,polygon[0]];
+    if(!fixtureObstacles||safeModel(lap)){
+     const prefix=sideEntry(lap[0],levelGeometry??sideGeometry.level(z));
+     if(prefix){
+      const row=prefix.concat(lap);
+      append(row,p.plunge,p.safe);
+      for(let i=0;i<prefix.length;i++)levelRemoved+=addSweep(row[i],row[i+1],z);
+      levelRemoved+=addDisk(center[0],center[1],circleRadius(orbit),z);
+      return true;
+     }
+    }
+   }
    let entryTop=top;for(const c of helicalColumns)if(center[0]===c.x&&center[1]===c.y&&c.orbit===orbit&&c.steps===circleSteps)entryTop=Math.min(entryTop,Math.max(z,c.z+.004));for(const c of entryDisks)if(Math.hypot(center[0]-c.x,center[1]-c.y)+r+orbit+.004<=c.radius)entryTop=Math.min(entryTop,Math.max(z,c.z+.004));
-   const turns=Math.max(1,Math.ceil((entryTop-z)/(twoPi*orbit*Math.tan(p.adaptiveRampAngle*Math.PI/180)))),segments=turns*circleSteps,polygon=Array.from({length:circleSteps},(_,i)=>{const a=-i*twoPi/circleSteps;return [center[0]+orbit*Math.cos(a),center[1]+orbit*Math.sin(a)];}),row=Array.from({length:segments+circleSteps+1},(_,i)=>{const a=polygon[i%circleSteps];return [a[0],a[1],i<=segments?entryTop+(z-entryTop)*i/segments:z];});
+   const turns=Math.max(1,Math.ceil((entryTop-z)/(twoPi*orbit*Math.tan(p.adaptiveRampAngle*Math.PI/180)))),segments=turns*circleSteps,row=Array.from({length:segments+circleSteps+1},(_,i)=>{const a=polygon[i%circleSteps];return [a[0],a[1],i<=segments?entryTop+(z-entryTop)*i/segments:z];});
    if(fixtureObstacles&&!safeModel(row))return false;
    append(row,p.plunge,entryTop+.5,entryTop>z+1e-8?segments:0);levelRemoved+=addDisk(center[0],center[1],circleRadius(orbit),z);entries++;levelEntries++;helicalColumns.push({x:center[0],y:center[1],z,orbit,steps:circleSteps});return true;
   };
@@ -390,7 +404,7 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
     // front. Give it a real helical entry instead of plunging into its ring.
     let nearest=0;for(let i=1;i<unique.length;i++)if(Math.hypot(unique[i][0]-center[0],unique[i][1]-center[1])<Math.hypot(unique[nearest][0]-center[0],unique[nearest][1]-center[1]))nearest=i;
     if(center!==component.leadSeed&&Math.hypot(unique[nearest][0]-center[0],unique[nearest][1]-center[1])>maxLead){center=null;for(const i of indices){const point=unique[i];if(clearance(point[0],point[1])>=r+orbit+p.allowance+.008){center=point;nearest=i;break;}}}
-    if(!center||!helixAt(center))return false;const a=paths.at(-1).at(-1);for(const i of indices)consider(a,i);if(!entry)return false;
+    if(!center||!pilotAt(center))return false;const a=paths.at(-1).at(-1);for(const i of indices)consider(a,i);if(!entry)return false;
    }
    if(closed){row=[...unique.slice(chosen),...unique.slice(0,chosen)];row.push(row[0]);}else if(chosen===unique.length-1)row=unique.slice().reverse();else row=unique;
    if(Math.hypot(entry[0]-row[0][0],entry[1]-row[0][1])>1e-9)row=[entry,...row];else row[0]=entry;
@@ -414,8 +428,12 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
    // radius; this covers square and narrow rectangular cores without making
    // a point plunge or dropping an uncleared center strip.
    const finishOffset=Math.max(start,half-Math.min(core*.5,half/2));
+   if(component)checkRoughingSteps(1+Math.ceil(Math.max(0,finishOffset-1e-8-start)/p.adaptiveLoad));
+   let previousOffset=-Infinity,pass=0;
    if(component&&!restStock){const entry=[stockMinX-r-.01,stockMinY-r-.01,z];append([entry],p.feed,z+.5);}
    if(component)for(let offset=start;;offset=Math.min(finishOffset,offset+p.adaptiveLoad)){
+    checkRoughingSteps(++pass,offset>previousOffset);
+    previousOffset=offset;
     const x1=stockMinX+offset,x2=stockMaxX-offset,y1=stockMinY+offset,y2=stockMaxY-offset,xy=dense([[x1,y1],[x2,y1],[x2,y2],[x1,y2],[x1,y1]]),front={points:xy,closed:true,finishCore:(level.kind==='main'||!sameFineGeometry)&&offset>=finishOffset-1e-8};
     if(!emitContour(front,component)){
      const entry=[stockMinX-r-.01,stockMinY-r-.01,z];if(diskCleared(entry[0],entry[1],r+.004,z))append([entry],p.feed,z+.5);
@@ -424,7 +442,14 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
    }
   }else{const pending=components.slice();while(pending.length){const last=paths.at(-1)?.at(-1);let closest=0;if(last)for(let i=1;i<pending.length;i++)if(Math.hypot(pending[i].seed[0]-last[0],pending[i].seed[1]-last[1])<Math.hypot(pending[closest].seed[0]-last[0],pending[closest].seed[1]-last[1]))closest=i;const component=pending.splice(closest,1)[0];
    const start=component.external?component.max+r+p.adaptiveLoad:Math.max(minOffset,component.max-orbit*.75),offsets=[];
-   for(let offset=start;offset>minOffset+.001;offset-=p.adaptiveLoad)offsets.push(offset);offsets.push(minOffset);
+   const stop=minOffset+.001;
+   // Reserve the final pass at minOffset, even when there are no outer rings.
+   checkRoughingSteps(1+Math.ceil(Math.max(0,start-stop)/p.adaptiveLoad));
+   for(let offset=start;offset>stop;offset-=p.adaptiveLoad){
+    checkRoughingSteps(offsets.length+2,!offsets.length||offset<offsets.at(-1));
+    offsets.push(offset);
+   }
+   offsets.push(minOffset);
    const groups=[];
    for(const offset of offsets){if(meshAdaptive&&sameFineGeometry&&offset>minOffset+2*diag+p.adaptiveLoad)continue;const fronts=(native?native.fronts(offset):adaptiveFrontIsolines(distance,nx,ny,h,offset,x0+h/2,y0+h/2)).filter(front=>front.points.length&&componentAt(front.points[0][0],front.points[0][1])===component.id);groups.push({offset,fronts,target:meshAdaptive?offset-minOffset+r+p.allowance+meshTolerance*.5+.004:undefined});}
    links.orderedContours+=visitAdaptiveFronts(groups,()=>paths.at(-1)?.at(-1),(front,targetDistance)=>{if(!emitContour(front,component,targetDistance))unreachableContours++;},2*diag+.008);
@@ -448,7 +473,7 @@ export function generateAdaptive3D(model,p,{grid,area,origin,limits,geometry,pre
  if(preferences){
   // Re-evaluate transfers in execution order. The discovery grid now
   // contains cuts from the future and cannot prove a lead is in air.
-  const field=area&&!selectionDistance?adaptive3DDistance(selected,nx,ny):null;
+  const field=area&&!selectionDistance?squaredBoundaryDistance(selected,nx,ny):null;
   addSpatialLeads(result,{preferences,profile,core,outer,top,h,pad,rounded,fixtureObstacles,
    geometry:geometry??createAdaptiveGeometry(model,p),bounds:{min:[stockMinX,stockMinY],max:[stockMaxX,stockMaxY]},
    selection:area?(field?(x,y)=>adaptiveClearanceBound(field,nx,ny,h,x0,y0,x,y,true):selectionClearance):null});
