@@ -286,6 +286,18 @@ fn mill_power_follows_spindle_speed() {
 }
 
 #[test]
+fn round_corners_keeps_narrow_ways() {
+    use camcore::{geom::{Path, Seg}, ops2d::round_corners};
+    let poly = |v: &[[f64; 2]]| Path { segs: (0..v.len()).map(|i| Seg::line(v[i], v[(i + 1) % v.len()])).collect(), closed: true };
+    let sq = poly(&[[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]]);
+    let r = round_corners(&[sq], 4.2, 5.0).unwrap();
+    assert!((r[0].area() - (1200.0 - 25.0 * (4.0 - std::f64::consts::PI))).abs() < 0.01, "{}", r[0].area());
+    // 두 방 사이 폭 9 짧은 길목: 4.2 로는 지나가고 5.0 으로는 막힌다
+    let two = poly(&[[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [22.0, 10.0], [22.0, 0.0], [42.0, 0.0], [42.0, 30.0], [22.0, 30.0], [22.0, 19.0], [20.0, 19.0], [20.0, 30.0], [0.0, 30.0]]);
+    assert!(round_corners(&[two], 4.2, 5.0).is_err());
+}
+
+#[test]
 fn metre_drawing_keeps_numbers() {
     let dxf = |u: i32| format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n{u}\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n5\nA1\n8\n0\n10\n0\n20\n0\n11\n40\n21\n0\n0\nENDSEC\n0\nEOF\n");
     for (u, len, metre) in [(4, 40.0, false), (6, 40.0, true), (1, 1016.0, false)] {
@@ -349,4 +361,50 @@ fn thread_mill() {
             if (side == "right") == climb { assert!(c.check(&p).unwrap()["crash_n"].as_u64().unwrap() > 0) }
         }
     }
+}
+
+/// 절삭 분석: 곧은 홈(지름만큼 물림)에서 잰 값이 손계산(Sandvik 식 + Kienzle)과 같은지
+#[test]
+fn engage_slot_hand_calc() {
+    let mut d = D::new();
+    d.line([10.0, 20.0], [90.0, 20.0]);
+    let mut c = d.cam();
+    let mut p = proj([0.0, 0.0, 100.0, 40.0], 10.0, "fanuc");
+    p.ops = vec![Op { id: 1, kind: "engrave".into(), tool: 1, chains: vec![ch(&c, 0)], depth: -2.0, step: 2.0, s: 4000.0, f: 800.0, ..Default::default() }];
+    run(&mut c, &p);
+    let a = c.analyze(&p).unwrap();
+    let mid: Vec<_> = a.rows.iter().filter(|r| r.kind == "cut" && r.len > 20.0).collect();
+    assert!(!mid.is_empty(), "{:?}", a.rows);
+    let r = mid[0];
+    let (fz, hm) = (800.0 / (4000.0 * 4.0), 2.0 * 0.05 / std::f64::consts::PI);
+    let kc = 700.0 * hm.powf(-0.25);
+    let mrr = 2.0 * 8.0 * 800.0 / 1000.0;
+    let pw = mrr * kc / 60000.0;
+    println!("{r:?}\n손계산 hm {hm:.4} kc {kc:.1} mrr {mrr:.2} P {pw:.3}");
+    let near = |v: f64, w: f64, tol: f64| (v - w).abs() <= tol * w.abs().max(1e-9);
+    assert!(near(r.ap, 2.0, 0.03) && near(r.ae, 8.0, 0.03), "ap {} ae {}", r.ap, r.ae);
+    assert!(near(r.fz, fz, 1e-6) && near(r.hm, hm, 0.03) && near(r.kc, kc, 0.02));
+    assert!(near(r.mrr, mrr, 0.04) && near(r.power, pw, 0.05), "mrr {} P {}", r.mrr, r.power);
+    assert_eq!(a.ops[0].entry_plunge + a.ops[0].entry_ramp + a.ops[0].entry_helix + a.ops[0].entry_arc + a.ops[0].entry_line, 1);
+}
+
+/// 3D 면: 황삭이 남긴 계단 때문에 정삭 공구가 실제로 물리는 두께가 남긴 살(leave)보다 두껍게 잡히는지
+#[test]
+fn engage_3d_after_rough() {
+    let mut c = Cam::new();
+    c.open("a.stl", &dome_stl()).unwrap();
+    let mut p = proj([-4.0, -4.0, 64.0, 54.0], 25.0, "fanuc");
+    p.ops = vec![
+        Op { id: 1, kind: "rough".into(), tool: 1, depth: -15.0, step: 2.0, over: 3.2, leave: 0.3, ..Default::default() },
+        Op { id: 2, kind: "finish".into(), tool: 2, depth: -15.0, over: 0.3, ..Default::default() },
+    ];
+    run(&mut c, &p);
+    let a = c.analyze(&p).unwrap();
+    for o in &a.ops { println!("{o:?}") }
+    let (r, f) = (&a.ops[0], &a.ops[1]);
+    assert!((r.ap_max - 2.0).abs() < 0.3 || r.ap_max <= 2.3, "황삭 ap {}", r.ap_max);
+    // 남긴 살은 0.3 이지만 황삭 계단(2 mm)·반구 발치 오목 모서리에서는 정삭 공구가 훨씬 두껍게 문다
+    assert!(f.ap_max > 0.6 && f.ap_max < 4.0 && f.over_step_lines > 0, "정삭 ap {}", f.ap_max);
+    assert!(a.warn.iter().any(|w| w.contains("정삭 공구가")), "{:?}", a.warn);
+    assert!(f.vol > 0.0 && f.force_max > 0.0);
 }

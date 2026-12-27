@@ -1,0 +1,1 @@
+{"drawing":"../../samples/sharp.dxf","name":"sharp","thick":15,"stock":[-10,-10,50,40],"ops":[{"kind":"dyn","chains":["c1"],"depth":-6}],"expect":{"left":14}}

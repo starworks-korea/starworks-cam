@@ -37,7 +37,11 @@ node starcam.mjs info 도면.dxf            # 선 묶음 c1, c2 … 와 원 목�
 node starcam.mjs run 작업.json -o 폴더    # NC, 그림(SVG), 화면에서 여는 작업(.swcam)
 node starcam.mjs check 작업.swcam         # 검사만
 node starcam.mjs kinds                    # 가공 종류, 장비, 소재, 공구표
+node starcam.mjs cut 작업.json [op:2] [top:10] [sort:force] [csv:줄별.csv]   # 절삭 분석
+node starcam.mjs path 작업.json [op:2] [line:100-140] [kind:plunge|ramp] [at:entry|exit]
+node starcam.mjs get 작업.json max force [op:2]   # 한 값과 그 NC 줄
 ```
+- 절삭 분석(`src/engage.rs`, 기획 docs/plans/166): NC 를 다시 읽어 깎아 보며 NC 줄마다 실제로 물린 ap·ae·물림각·칩 두께·절삭 저항·힘·동력·토크·제거율, 작업별 진입(수직·경사·나선·원호·직선)·이탈, 경고(동력, 스텝보다 두껍게 물림, 정삭이 남긴 살보다 두껍게 물림, 깊은 수직 진입, 깊은 홈). 힘·동력은 소재 상수(Kienzle)로 어림한 값.
 - 결과는 JSON. 종료 코드 0 합격, 2 과삭·충돌·계산 실패, 1 잘못 부름.
 - 작업.json 의 `ops` 한 줄: `kind`(kinds 참고), `chains`(["c2","c3"], 거꾸로는 "-c2"), `dia`·`points`(구멍), `thread`([지름,피치]), 나머지(`depth`·`tool`·`step`·`over`·`s`·`f` …)는 적은 것만 바뀌고 나머지는 화면과 같은 초깃값.
 - 포켓 잔삭은 `"kind":"pocket","rest":true`. 고정구는 `"fixtures":"vise"` 또는 `[{"name":"클램프","b":[x0,y0,x1,y1],"z":윗면}]`. 홀더 검사는 공구에 `stick`·`hold`.

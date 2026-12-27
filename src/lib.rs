@@ -2,6 +2,7 @@
 pub mod chain;
 pub mod cond;
 pub mod dxf;
+pub mod engage;
 pub mod geom;
 pub mod hole;
 pub mod model;
@@ -126,9 +127,12 @@ impl Cam {
     }
 
     /// 밖의 엔진에 넘길 방과 조건
-    pub fn rooms(&self, op: &Op) -> Result<Value, String> {
+    /// round = [공구 중심이 벽에서 떨어지는 거리, 모서리를 둥글릴 반지름]
+    pub fn rooms(&self, op: &Op, round: Option<[f64; 2]>) -> Result<Value, String> {
         if op.chains.is_empty() { return Err("가공할 선을 골라 주십시오.".into()) }
-        Ok(ops2d::rooms(&self.paths(&op.chains)?)?.into_iter().map(|(l, s)| json!({"loops": l, "seed": s})).collect())
+        let mut ps = self.paths(&op.chains)?;
+        if let Some([base, rho]) = round { ps = ops2d::round_corners(&ps, base, rho)? }
+        Ok(ops2d::rooms(&ps)?.into_iter().map(|(l, s)| json!({"loops": l, "seed": s})).collect())
     }
 
     pub fn compute(&mut self, p: &Project, op: &Op) -> Result<Value, String> { self.compute_with(p, op, None) }
@@ -242,6 +246,11 @@ impl Cam {
         let r = json!({"check": c, "crash": m.crash, "crash_n": m.crash_n, "ok": c.gouge <= 0.03 && m.crash_n == 0});
         Ok(r)
     }
+    /// 절삭 분석(NC 줄마다 ap·ae·칩 두께·힘·동력, 작업별 진입·이탈). NC 를 먼저 만든 뒤
+    pub fn analyze(&self, p: &Project) -> Result<engage::Analysis, String> {
+        let ps = self.par.as_ref().ok_or("NC 를 먼저 만들어 주십시오.")?;
+        Ok(engage::analyze(ps, p, &self.tools, 900_000, 0.1))
+    }
     pub fn map(&self) -> Option<&sim::Map> { self.map.as_ref() }
     pub fn parsed(&self) -> Option<&sim::Parsed> { self.par.as_ref() }
 }
@@ -296,7 +305,7 @@ impl Cam {
         self.compute(&p, &o).map(|v| v.to_string()).map_err(err)
     }
     #[wasm_bindgen(js_name = rooms)]
-    pub fn js_rooms(&self, op: &str) -> Result<String, JsValue> { let o: Op = serde_json::from_str(op).map_err(err)?; self.rooms(&o).map(|v| v.to_string()).map_err(err) }
+    pub fn js_rooms(&self, op: &str, base: Option<f64>, rho: Option<f64>) -> Result<String, JsValue> { let o: Op = serde_json::from_str(op).map_err(err)?; self.rooms(&o, base.zip(rho).map(|(a, b)| [a, b])).map(|v| v.to_string()).map_err(err) }
     /// 밖의 엔진이 낸 움직임으로 작업을 마무리
     #[wasm_bindgen(js_name = computeExt)]
     pub fn js_compute_ext(&mut self, p: &str, id: u32, mv: &[f64]) -> Result<String, JsValue> {
@@ -309,6 +318,9 @@ impl Cam {
     pub fn js_post(&mut self, p: &str) -> Result<String, JsValue> { let p: Project = serde_json::from_str(p).map_err(err)?; self.post(&p).map(|v| v.to_string()).map_err(err) }
     #[wasm_bindgen(js_name = check)]
     pub fn js_check(&mut self, p: &str) -> Result<String, JsValue> { let p: Project = serde_json::from_str(p).map_err(err)?; self.check(&p).map(|v| v.to_string()).map_err(err) }
+    /// 절삭 분석 JSON: {ops:[작업별 모음], warn, rows:[NC 줄마다], note}
+    #[wasm_bindgen(js_name = analyze)]
+    pub fn js_analyze(&self, p: &str) -> Result<String, JsValue> { let p: Project = serde_json::from_str(p).map_err(err)?; self.analyze(&p).and_then(|a| serde_json::to_string(&a).map_err(|e| e.to_string())).map_err(err) }
     #[wasm_bindgen(js_name = simTo)]
     pub fn js_sim(&mut self, p: &str, to: usize) -> Result<String, JsValue> {
         let p: Project = serde_json::from_str(p).map_err(err)?;

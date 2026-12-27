@@ -371,6 +371,20 @@ pub fn rooms(paths: &[Path]) -> Result<Vec<(Vec<Vec<P2>>, P2)>, String> {
     Ok(out)
 }
 
+/// 공구 반지름에 가까운 좁은 모서리를 rho 로 둥글린 길. base = 공구 중심이 벽에서 떨어지는 거리.
+/// 모서리만 남아야 하며, 좁은 길목까지 막혀 방이 갈라지거나 없어지면 그만둔다
+pub fn round_corners(paths: &[Path], base: f64, rho: f64) -> Result<Vec<Path>, String> {
+    let mut out = vec![];
+    for g in nest(paths) {
+        let (all, inner) = (shrink(&g, base), shrink(&g, rho));
+        let far = all.iter().flat_map(|w| w.segs.iter()).flat_map(|s| [0.0, 0.25, 0.5, 0.75].map(|u| s.at(u)))
+            .map(|q| inner.iter().map(|w| w.dist_to(q)).fold(f64::MAX, f64::min)).fold(0.0, f64::max);
+        if nest(&inner).len() != nest(&all).len() || far > (rho - base) * 2.7 { return Err("공구가 지나기에 좁은 길목이 있습니다.".into()) }
+        for r in nest(&inner) { out.extend(shrink(&r, -rho)) }
+    }
+    Ok(out)
+}
+
 /// 밖의 엔진이 낸 움직임을 옮긴다. 같은 높이로 이어진 점은 원호와 긴 선으로 되돌린다
 fn put_ext(b: &mut Bld, ext: &[Ext], tol: f64) {
     let mut i = 0;

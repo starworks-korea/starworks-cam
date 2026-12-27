@@ -5,7 +5,9 @@ use crate::ops2d::Allow;
 use crate::surf::{edge_max, Mesh, P3};
 
 #[derive(Clone, Debug)]
-pub struct Step { pub a: P3, pub b: P3, pub rapid: bool, pub f: f64, pub line: u32, pub tool: u32, pub op: u32, pub t: f64 }
+pub struct Step { pub a: P3, pub b: P3, pub rapid: bool, pub f: f64, pub line: u32, pub tool: u32, pub op: u32, pub t: f64,
+    /// 주축 회전수(그 줄까지 읽은 S), 원호(G2·G3)를 잘게 나눈 조각인지
+    pub s: f64, pub arc: bool }
 
 pub struct Parsed { pub st: Vec<Step>, pub err: Vec<String>, pub time: f64, pub cut_len: f64, pub changes: u32, pub op_time: Vec<(u32, f64)> }
 
@@ -15,7 +17,7 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
     let home = 200.0;
     let mut base = 0u32;
     for (tn, txt) in files {
-        let (mut pos, mut g, mut f) = ([0.0, 0.0, home], 0, 0.0);
+        let (mut pos, mut g, mut f, mut rpm) = ([0.0, 0.0, home], 0, 0.0, 0.0);
         let (mut tool, mut next, mut op, mut abs, mut spin) = (*tn, *tn, 0u32, true, false);
         let mut cyc: Option<(i32, f64, f64, f64, f64)> = None; // g, z, r, q, 처음 높이
         if *tn > 0 { r.changes += 1; r.time += p.machine.tool_change }
@@ -53,6 +55,7 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
                     ('M', 3) => spin = true,
                     ('M', 5 | 30) => spin = false,
                     ('F', _) => f = v,
+                    ('S', _) => rpm = v,
                     _ => {}
                 }
             }
@@ -60,7 +63,7 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
             if ref_ret { if get('Z').is_some() { pos[2] = home } continue }
             if g80 { continue }
             let has = get('X').is_some() || get('Y').is_some() || get('Z').is_some();
-            let push = |a: P3, b: P3, rapid: bool, f: f64, r: &mut Parsed| {
+            let push = |a: P3, b: P3, rapid: bool, f: f64, arc: bool, r: &mut Parsed| {
                 let l = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
                 if l < 1e-9 { return }
                 if !rapid && f <= 0.0 { bad(ln, "이송 F 가 없습니다.".into(), &mut r.err) }
@@ -70,7 +73,7 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
                 if !rapid { r.cut_len += l }
                 match r.op_time.iter_mut().find(|x| x.0 == op) { Some(x) => x.1 += dt, None => r.op_time.push((op, dt)) }
                 let o = p.origin;
-                r.st.push(Step { a: [a[0] + o[0], a[1] + o[1], a[2]], b: [b[0] + o[0], b[1] + o[1], b[2]], rapid, f, line: ln, tool, op, t: r.time });
+                r.st.push(Step { a: [a[0] + o[0], a[1] + o[1], a[2]], b: [b[0] + o[0], b[1] + o[1], b[2]], rapid, f, line: ln, tool, op, t: r.time, s: rpm, arc });
             };
             if let Some(c) = &mut cyc {
                 if let Some(z) = get('Z') { c.1 = z }
@@ -79,24 +82,24 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
                 let c = *c;
                 let q = [get('X').unwrap_or(pos[0]), get('Y').unwrap_or(pos[1])];
                 let at = |z: f64| [q[0], q[1], z];
-                push(pos, at(c.4), true, f, &mut r);
-                push(at(c.4), at(c.2), true, f, &mut r);
+                push(pos, at(c.4), true, f, false, &mut r);
+                push(at(c.4), at(c.2), true, f, false, &mut r);
                 let mut z = c.2;
                 while z > c.1 + 1e-9 {
                     let n = if c.3 > 0.0 { (z - c.3).max(c.1) } else { c.1 };
-                    push(at(z), at(n), false, f, &mut r);
-                    if c.0 == 83 && n > c.1 { push(at(n), at(c.2), true, f, &mut r); push(at(c.2), at(n + 0.5), true, f, &mut r); push(at(n + 0.5), at(n), false, f, &mut r) }
+                    push(at(z), at(n), false, f, false, &mut r);
+                    if c.0 == 83 && n > c.1 { push(at(n), at(c.2), true, f, false, &mut r); push(at(c.2), at(n + 0.5), true, f, false, &mut r); push(at(n + 0.5), at(n), false, f, false, &mut r) }
                     z = n;
                 }
-                push(at(c.1), at(c.2), c.0 != 84, f, &mut r);
-                push(at(c.2), at(c.4), true, f, &mut r);
+                push(at(c.1), at(c.2), c.0 != 84, f, false, &mut r);
+                push(at(c.2), at(c.4), true, f, false, &mut r);
                 pos = at(c.4);
                 continue;
             }
             if !has { continue }
             if !abs { bad(ln, "G91 상대 좌표 이동은 확인하지 못합니다.".into(), &mut r.err); continue }
             let q = [get('X').unwrap_or(pos[0]), get('Y').unwrap_or(pos[1]), get('Z').unwrap_or(pos[2])];
-            if g < 2 { push(pos, q, g == 0, f, &mut r) }
+            if g < 2 { push(pos, q, g == 0, f, false, &mut r) }
             else {
                 let (a, b) = ([pos[0], pos[1]], [q[0], q[1]]);
                 let c = if let Some(rr) = get('R') {
@@ -120,7 +123,7 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
                 for i in 1..=n {
                     let t = i as f64 / n as f64;
                     let e = if i == n { q } else { [c[0] + rr * (a0 + sw * t).cos(), c[1] + rr * (a0 + sw * t).sin(), pos[2] + (q[2] - pos[2]) * t] };
-                    push(l, e, false, f, &mut r);
+                    push(l, e, false, f, true, &mut r);
                     l = e;
                 }
             }
@@ -130,6 +133,9 @@ pub fn parse(files: &[(u32, String)], p: &Project) -> Parsed {
     }
     r
 }
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Removed { pub vol: f64, pub n: usize, pub dsum: f64, pub dmax: f64 }
 
 pub struct Map { pub x0: f64, pub y0: f64, pub c: f64, pub nx: usize, pub ny: usize, pub h: Vec<f32>, pub who: Vec<u8>, pub at: usize, pub crash: Vec<String>, pub crash_n: usize, last: u32 }
 
@@ -142,16 +148,19 @@ impl Map {
         Map { x0: s[0] + c * 0.5, y0: s[1] + c * 0.5, c: ((w - c) / (nx - 1) as f64).max((h - c) / (ny - 1) as f64), nx, ny, h: vec![0.0; nx * ny], who: vec![0; nx * ny], at: 0, crash: vec![], crash_n: 0, last: 0 }
     }
     pub fn xy(&self, i: usize, j: usize) -> P2 { [self.x0 + i as f64 * self.c, self.y0 + j as f64 * self.c] }
-    fn cut(&mut self, s: &Step, p: Prof) {
+    /// 한 이동이 깎아 낸 것: 부피(mm³), 깎인 칸 수, 깎인 깊이 합·최대(mm)
+    pub fn cut(&mut self, s: &Step, p: Prof) -> Removed {
+        let mut out = Removed::default();
         let lo = s.a[2].min(s.b[2]);
-        if lo >= 0.0 { return }
+        if lo >= 0.0 { return out }
         let r = p.r();
         let (a, b) = (s.a, s.b);
         let fy = |y: f64| (y - self.y0) / self.c;
         let j0 = fy(a[1].min(b[1]) - r).ceil().max(0.0) as usize;
         let j1 = fy(a[1].max(b[1]) + r).floor().min(self.ny as f64 - 1.0);
-        if j1 < 0.0 { return }
+        if j1 < 0.0 { return out }
         let mut hit = false;
+        let area = self.c * self.c;
         for j in j0..=j1 as usize {
             let y = self.y0 + j as f64 * self.c;
             let dy = b[1] - a[1];
@@ -168,7 +177,9 @@ impl Map {
                 if z < self.h[k] as f64 - 1e-4 {
                     if s.rapid && z < self.h[k] as f64 - 0.02 { hit = true }
                     // 0.005 mm 보다 얕게 스친 자리는 높이만 고치고 작업 색은 칠하지 않는다
-                    if (self.h[k] as f64) - z > 0.005 { self.who[k] = s.op.min(255) as u8 }
+                    let d = self.h[k] as f64 - z;
+                    if d > 0.005 { self.who[k] = s.op.min(255) as u8 }
+                    out.vol += d * area; out.n += 1; out.dsum += d; out.dmax = out.dmax.max(d);
                     self.h[k] = z as f32;
                 }
             }
@@ -177,6 +188,7 @@ impl Map {
             self.crash_n += 1;
             if self.crash.len() < 10 { self.crash.push(format!("NC {}줄: 소재 안에서 급속으로 움직입니다 (Z{:.2}).", s.line, lo)) }
         }
+        out
     }
     /// 더브테일: 위로 갈수록 가늘어져, 소재 윗면이 낮은 자리일수록 윗목이 넓게 보인다
     fn dove(&mut self, s: &Step, r: f64, k: f64) {
@@ -258,7 +270,7 @@ impl Map {
         for k in self.at..to {
             if last.0 != st[k].tool { last = (st[k].tool, tools.iter().find(|t| t.no == st[k].tool)) }
             let Some(t) = last.1 else { continue };
-            if !t.undercut() { self.cut(&st[k], t.prof()) }
+            if !t.undercut() { self.cut(&st[k], t.prof()); }
             self.bump(&st[k], t, fix);
             if t.kind == "dove" {
                 self.dove(&st[k], t.d / 2.0, t.angle.clamp(20.0, 89.0).to_radians().tan());

@@ -13,5 +13,14 @@ await Promise.all(readdirSync(dir).map(async (f) => {
   say(code === 0 && r.ok && r.gouge_mm <= 0.03 && r.left_mm2 < (want.left || 0.4), `${f} 과삭 ${r.gouge_mm} 잔삭 ${r.left_mm2}mm² ${r.minutes}분 ${[...(r.errors || []), ...(r.crashes || [])].join(' ')}`);
   if (r.job) { const again = await run('check', r.job); say(again.code === 0 && JSON.parse(again.s).minutes === r.minutes, f + ' → swcam 다시 읽기'); }
 }));
+// 절삭 분석: 구멍 4개는 수직 진입 4번, 가장 센 줄의 동력 = 제거율 × 절삭 저항, 줄 목록·CSV
+{
+  const plate = join(dir, 'plate.json'), c = JSON.parse((await run('cut', plate)).s), d = c.ops?.find((o) => o.kind === 'drill');
+  say(c.ok && c.ops.length === 4 && d?.entry_plunge === 4 && d.exit_up === 4, `cut 작업 4개, 드릴 수직 진입 ${d?.entry_plunge} 위로 이탈 ${d?.exit_up}`);
+  const g = JSON.parse((await run('get', plate, 'max', 'power')).s).at, pw = g.mrr * g.kc / 60000;
+  say(Math.abs(g.power - pw) <= 0.002 && Math.abs(g.kc - c.kc11 * g.hm ** -c.mc) / g.kc < 0.02, `get max power ${g.power} kW = ${g.mrr} cm³/min × ${g.kc} N/mm²`);
+  const csv = join(out, 'plate_cut.csv'), p = JSON.parse((await run('path', plate, 'op:3', 'at:entry', 'csv:' + csv)).s);
+  say(p.total === 4 && p.rows.every((r) => r.kind === 'plunge') && readFileSync(csv, 'utf8').trim().split('\n').length === 5, `path op:3 at:entry → ${p.total}줄, CSV 저장`);
+}
 const none = await run('run', join(dir, 'none.json')); say(none.code === 1, '없는 파일은 종료 코드 1');
 process.exitCode = bad ? 1 : 0;
