@@ -14,7 +14,7 @@ export function isFinishingLeadOperation(operation){
 }
 export function leadGeometryKey(p){
  const finishing=isFinishingLeadOperation(p.operation);
- const pocket=p.operation==='contours2d',mode=p.areaMode??(finishing||pocket||p.operation==='adaptive3d'?'stock':'silhouette');
+ const pocket=p.operation==='contours2d'||p.operation==='adaptive2d',mode=p.areaMode??(finishing||pocket||p.operation==='adaptive3d'?'stock':'silhouette');
  if(finishing){
   const region=p.zRegion,faces=mode==='faces'?(p.cadFaces?.length?p.cadFaces:p.cadParallelFaces?.length?p.cadParallelFaces:p.areaFaces):null;
   const cavities=mode==='cavity'||mode==='faces'?(p.areaCavities??(p.areaCavity?[p.areaCavity]:[])).map(c=>[c.planeZ,c.loops]):[];
@@ -52,7 +52,7 @@ export const leadPositionLimit=256;
 // One mode per role. The first reference stays in the original slot so
 // single-point operations retain their exact project shape and motion proof.
 export function leadPositions(ref){
- if(!ref||ref.mode==='auto')return [];
+ if(!ref||ref.mode==='auto'||ref.mode==='helix')return [];
  const {additional=[],...first}=ref;
  return [first,...additional.map(point=>({...point,mode:first.mode}))];
 }
@@ -60,7 +60,7 @@ export function leadPositions(ref){
 // Model updates have to move or invalidate the stored references themselves,
 // including those after the first pick. Never mutate the detached planner view.
 export function leadPositionRefs(leads){
- return [leads.entry,leads.exit].flatMap(ref=>!ref||ref.mode==='auto'?[]:[ref,...(ref.additional??[])]);
+ return [leads.entry,leads.exit].flatMap(ref=>!ref||ref.mode==='auto'||ref.mode==='helix'?[]:[ref,...(ref.additional??[])]);
 }
 
 function coordinates(ref){
@@ -78,7 +78,7 @@ function position(ref={},operation){
  check(['preferred','required'].includes(mode));
  const first={mode,...coordinates(ref)};
  if(!additional.length)return first;
- if(operation!==undefined&&!isFinishingLeadOperation(operation)&&!['contours2d','adaptive3d'].includes(operation))throw Error(leadErrors.unsupported);
+ if(operation!==undefined&&!isFinishingLeadOperation(operation)&&!['contours2d','adaptive3d','adaptive2d'].includes(operation))throw Error(leadErrors.unsupported);
  const points=[first];
  for(const raw of additional){
   const point=coordinates(raw);
@@ -103,10 +103,14 @@ export function normalizeLeads(value,operation){
  check(enabled===true&&typeof reverse==='boolean'&&typeof match==='boolean');
  const incoming=shape(value.in),outgoing=shape(value.out);
  if(incoming.radius&&incoming.angle===0||!match&&outgoing.radius&&outgoing.angle===0)throw Error(leadErrors.invalid);
- // Adaptive cutting order and the helix location belong to the stock planner.
- if(operation==='adaptive2d'&&(reverse||[value.entry,value.exit].some(ref=>ref?.mode&&ref.mode!=='auto')))
+ // An adaptive XY is a bound helix centre, never a raw plunge or an exit override.
+ const adaptive=operation==='adaptive2d';
+ const mandatory=adaptive&&value.entry?.mode==='helix';
+ if(mandatory)check(Object.keys(value.entry).length===1);
+ const entry=mandatory?{mode:'helix'}:position(value.entry,operation);
+ if(adaptive&&(reverse||value.exit?.mode&&value.exit.mode!=='auto'||leadPositions(entry).some(ref=>!ref.id||ref.kind!=='point')))
   throw Error(leadErrors.unsupported);
- const leads={enabled,entry:position(value.entry,operation),exit:position(value.exit,operation),reverse,match,in:incoming,out:outgoing};
+ const leads={enabled,entry,exit:position(value.exit,operation),reverse,match,in:incoming,out:outgoing};
  for(const key of ['optimizeTransfers','reduceFragments']){
   if(value[key]===undefined)continue;
   check(typeof value[key]==='boolean');

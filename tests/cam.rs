@@ -408,3 +408,13 @@ fn engage_3d_after_rough() {
     assert!(a.warn.iter().any(|w| w.contains("정삭 공구가")), "{:?}", a.warn);
     assert!(f.vol > 0.0 && f.force_max > 0.0);
 }
+
+/// 밖의 엔진이 낸 긴 직선이 원호로 바뀌면서 벽 쪽으로 부풀지 않는지 (R19.67 로 0.36 mm 부풀던 것)
+#[test]
+fn long_straight_is_not_bowed() {
+    let p = [[43.734, 16.121], [45.661, 20.771], [45.79, 28.26], [45.384, 30.318], [44.046, 33.546]];
+    let far = camcore::geom::fit_path(&p, 0.003, 0.02).iter().flat_map(|s| (0..=20).map(|k| s.at(k as f64 / 20.0)).collect::<Vec<_>>()).map(|q| q[0]).fold(0.0, f64::max);
+    assert!(far < 45.79 + 0.021, "{far}");
+    let c: Vec<_> = (0..=90).map(|k| { let a = (k as f64 * 2.0).to_radians(); [10.0 * a.cos(), 10.0 * a.sin()] }).collect();
+    assert_eq!(camcore::geom::fit_path(&c, 0.003, 0.02).len(), 1);
+}

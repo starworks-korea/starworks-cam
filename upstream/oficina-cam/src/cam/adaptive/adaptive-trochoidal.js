@@ -6,7 +6,7 @@ const length=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 
 // A speculative turn can use the preceding chords of that turn, but no
 // future material. A failed turn leaves both the stock and the ledger intact.
-function proveTurn(points,radius,stock,safe,check,memo){
+export function proveTurn(points,radius,stock,safe,check,memo){
  for(let i=1;i<points.length;i++)if(!safe(points[i-1],points[i]))return false;
  const previous=memo?.turn(points);
  // Only a fully proved turn is reusable. A failed check still contributes

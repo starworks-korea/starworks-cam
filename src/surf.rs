@@ -574,7 +574,7 @@ fn contour_at(b: &mut Bld, c: &Cl, v: &[P2], z: f64, z0: f64, up: f64, t: &Tool,
     let a = v[0];
     if !cur[0].is_nan() && (b.p[2] - z).abs() < 1e-9 && dist(cur, a) < t.d * 2.0 && c.ok(cur, a, z, g * 0.5) { b.line([a[0], a[1], z], b.f) }
     else { b.over(a, up, (z0 + 1.0).min(up)); b.line([a[0], a[1], z], b.fp) }
-    for s in fit_arcs(v, 0.003) { b.seg(&s, z, b.f) }
+    for s in fit_path(v, 0.003, 0.02) { b.seg(&s, z, b.f) }
 }
 
 pub fn waterline(op: &Op, t: &Tool, m: &Mesh, d: &Dom) -> Result<Bld, String> {
@@ -604,7 +604,7 @@ pub fn waterline(op: &Op, t: &Tool, m: &Mesh, d: &Dom) -> Result<Bld, String> {
                 let h = b.p[2];
                 b.line([a[0], a[1], h], b.f);
                 b.line([a[0], a[1], z], b.fp);
-                for s in fit_arcs(&v, 0.003) { b.seg(&s, z, b.f) }
+                for s in fit_path(&v, 0.003, 0.02) { b.seg(&s, z, b.f) }
             } else { contour_at(&mut b, &c, &v, z, z0, up, t, gr.g) }
         }
         z0 = z;

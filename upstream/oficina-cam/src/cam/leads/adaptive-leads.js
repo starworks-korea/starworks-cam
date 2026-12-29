@@ -24,7 +24,7 @@ const leadLimits={
 // horizontal sweeps, including the final helix lap, never the descending turns,
 // projected profile, or a shortcut from one row to the next. Around blended
 // vertices credit only the guaranteed inset of the swept cutter.
-function clearedLevel(result,count,bounds){
+export function clearedAdaptiveLevel(result,count,bounds){
  const {p,paths,pathExactStops,pathRampEnds,adaptive2d}=result;
  const stock=sweptStock(p.diameter/2,{stockBounds:bounds},bounds);
  const z=adaptive2d.layers[0];
@@ -69,6 +69,9 @@ export function adaptiveDepartureClear(stock,a,b,radius){
 // Every full depth repeats the first layer in XY. The shortened bottom ramp
 // is clipped to its floor and still includes that entire planar sweep.
 // Validate the lead geometry once, after choosing the unmodified cut layout.
+export function adaptiveApproachRefused(strategy,error){
+ return error.message===leadLimits[strategy].noRoom;
+}
 export function addAdaptiveLeads(result,bounds,safeModel){
  const {p,paths,origin,adaptive2d:stats}=result;
  // The selected strategy can be pure adaptive even in automatic mode.
@@ -79,7 +82,7 @@ export function addAdaptiveLeads(result,bounds,safeModel){
  const first=paths[0],last=paths[count-1],tip=last.at(-1);
  const incoming=p.leads.in,outgoing=p.leads.match?incoming:p.leads.out;
  const sides=s=>s.side==='auto'?['right','left']:[s.side];
- const stock=active(outgoing)||active(incoming)&&layers.length>1?clearedLevel(result,count,bounds):null;
+ const stock=active(outgoing)||active(incoming)&&layers.length>1?clearedAdaptiveLevel(result,count,bounds):null;
  const snap=point=>point.map((v,i)=>origin.position[i]+Number((v-origin.position[i]).toFixed(3)));
  const clear=(a,b)=>adaptiveLinkSweepIsClear(stock,a,b,p.diameter/2)||adaptiveDepartureClear(stock,a,b,p.diameter/2);
  const fits=(row,checkStock)=>{

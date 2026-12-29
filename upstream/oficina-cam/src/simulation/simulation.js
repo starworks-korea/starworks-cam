@@ -5,6 +5,8 @@ import {cutterProfile,isSlotTool,isSpecialMill} from '../tools/cutter.js';
 import {assertDovetailMotion,resolveOrigin,toWork,fromWork,pathEntryHeight,pathContinues,pathRetractHeight,pathDirectLink,pathSegmentFeed,pathMicroLiftRuns,motionFeedValue,validatedHybridStops,hybridRowStops} from '../cam/engine.js';
 import {validatedPathArcs,mach3ArcSamples,mach3ArcPlane} from '../cam/arc-motion.js';
 import {helixPostEnabled} from '../cam/helix.js';
+import {getPostProcessor} from '../postprocessors/post-processors.js';
+import {contourSimulationArcs} from '../postprocessors/custom-motion.js';
 import {requiresToolChange} from '../postprocessors/program.js';
 import {assertFormSequence,assertFormStage} from '../cam/3d/form-program.js';
 import {assertJointSequence} from '../cam/2d/dovetail-trace.js';
@@ -93,8 +95,11 @@ function* simulationOperationSegments(result,rapidFeed,machine=null,includeDwell
    segment=add(row[0],'plunge',motionFeedValue(p.plunge));if(segment)yield segment;
   }
   const stops=hybridRowStops(result,hybridStops,pathIndex,origin);
-  const arcs=new Map(validatedPathArcs(result,pathIndex,origin)
-   .filter(arc=>arc.kind!=='helix'||helixPostEnabled(result.motionPost)).map(arc=>[arc.start,arc]));
+  const checked=validatedPathArcs(result,pathIndex,origin);
+  const custom=p.operation==='profile2d'&&result.motionPost?.startsWith('custom-')&&checked[0]?.kind==='helix';
+  const planned=custom?contourSimulationArcs(checked,result,getPostProcessor(result.motionPost).profile)
+   :checked.filter(arc=>arc.kind!=='helix'||helixPostEnabled(result.motionPost));
+  const arcs=new Map(planned.map(arc=>[arc.start,arc]));
   for(let index=firstPoint;index<row.length;index++){
    const lift=microLifts.get(index-1);if(lift){yield* microLiftSegments(lift);index=lift.end;continue;}
    const arc=arcs.get(index-1),feed=synchronizedFeed??pathSegmentFeed(result,pathIndex,index,arc?.end??index);

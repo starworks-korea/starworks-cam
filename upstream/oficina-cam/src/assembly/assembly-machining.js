@@ -1,3 +1,4 @@
+import {assertContourTransfers,rebindContourTransfers} from '../cam/2d/contour-transfer-proof.js';
 import {tapClearanceEnvelope} from '../cam/2d/tapping.js';
 import {selectedCavities} from '../cam/3d/cavity.js';
 import {analyzeFixtureCollisions,assertFixtureClearance,createFixtureCollisionQuery,FIXTURE_LIMIT} from '../safety/fixtures.js';
@@ -327,7 +328,7 @@ function profileJobs(stock,settings,parts,jobContext,geometry){
  for(const part of parts){
   const {start,count,id}=part;
   const p={...settings};
-  let job=jobContext;
+  let job=chamfer?jobContext:{...jobContext,assemblyProfile:true};
   if(chamfer){
    delete p.profileLines;delete p.chamferSides;
    if(lines.get(id).length){
@@ -456,6 +457,8 @@ export function generateAssemblyMachining(model,p,progress,jobContext,generate){
   // part disappeared entirely in the support grid or at the requested Z.
   for(const part of parts)if(!result.paths.some(row=>row.some(point=>inside(part,point))))fail('noCuts');
  }
+ const proven=!!result.links?.transferProof;
+ if(proven)assertContourTransfers(result);
  // Keep the tool and feed adjustments made by the actual planner, but do
  // not persist the expanded face lists calculated for this mesh revision.
  if(scoped!==settings||profile)for(const key of ['areaMode','areaFaces','areaCavities','silhouetteSide','cadProfile','cadProfiles']){
@@ -468,6 +471,7 @@ export function generateAssemblyMachining(model,p,progress,jobContext,generate){
  // its compact bounds so that preflight resolves the very same references.
  if(['drill','bore','thread','screwSeat','tap'].includes(p.operation))result.assemblyDrillParts=selected.map(({id,min,max})=>({id,min:min.slice(),max:max.slice()}));
  result.p.assemblyIds=p.operation==='face'?parts.map(part=>part.id):assemblyIds.slice();
+ if(proven)rebindContourTransfers(result);
  verifyOtherParts(tapClearanceEnvelope(result),others,model.size,geometry);
  return result;
 }

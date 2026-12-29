@@ -7,6 +7,8 @@ import {checkedLeadParameters,planLeadChains,certifyLeadMotion,assertLeadMotion}
 import {assertTapPost,validateTap,generateTapping,tapClearanceEnvelope,tappingBlocks} from './2d/tapping.js';
 import {createNcKernel} from '../postprocessors/nc-kernel.js';
 import {assemblyHeightParameters,generateAssemblyMachining} from '../assembly/assembly-machining.js';
+import {sealWallFinish,assertWallFinish,validateWallFinish} from './adaptive/adaptive-wall-finish.js';
+import {assignAdaptiveCenters} from './adaptive/adaptive-helix-picks.js';
 import {planPlanarRoughing} from './adaptive/adaptive-2d-roughing.js';
 import {adaptive3DMotion,validateAdaptive3DMotion,validatePlanarStrategy} from './adaptive/adaptive-3d-motion.js';
 import {optimizeAdaptive2DLinks} from './adaptive/adaptive-2d-links.js';
@@ -42,12 +44,14 @@ import {compactLinearPaths} from './path-compaction.js';
 import {applyPathSmoothing,validatePathSmoothing} from './path-smoothing.js';
 import {createLinkMotion} from './link-kernel.js';
 import {applyLocalLinks} from './local-links.js';
+import {optimizeContourTransfers,assertContourTransfers} from './2d/contour-transfer-proof.js';
 import {orderParallelPaths} from './3d/parallel-order.js';
 import {parallelFrame,parallelScanBounds,parallelScanInterval} from './3d/parallel-frame.js';
 import {createParallelGrid,parallelGridReplay} from './3d/parallel-grid.js';
 import {validatedParallelLoop} from './3d/parallel-loops.js';
 import {stockMargins,stockBottom,boundedResolution} from '../geometry/stock.js';
 import {validatedPathArcs,mach3ArcPlane,mach3ArcSamples} from './arc-motion.js';
+import {verifyContourSpindle} from './2d/profile-entry.js';
 import {helixPostEnabled} from './helix.js';
 import {chamferEdges} from './2d/chamfer-geometry.js';
 import {generateChamfer,validateChamfer,assertChamferMotion} from './2d/chamfer.js';
@@ -68,12 +72,10 @@ import {withMachineHolder,machineHolderResultMatches} from '../machines/machine-
 import {generateScallop,validateScallop} from './3d/scallop.js';
 import {generateZContour,validateZContour,Z_CONTOUR_PRECLEAR_MESSAGE} from './3d/z-contour.js';
 import {MODEL_MIN_DIMENSION_MM,MODEL_MAX_DIMENSION_MM} from '../geometry/model-dimensions.js';
+import {readSTLTriangles} from '../importers/stl-import.js';
 export function parseSTL(buffer){return readSTLSource(buffer).asMillimeters();}
 export function readSTLSource(buffer){
- const v=new DataView(buffer), out=[]; let n=buffer.byteLength>=84?v.getUint32(80,true):0;
- if(n>0 && 84+n*50===buffer.byteLength){if(n>250000)throw Error('Limite: 250 mil triângulos.');for(let i=0;i<n;i++){let t=[];for(let j=0;j<9;j++)t.push(v.getFloat32(84+i*50+12+j*4,true));out.push(t);}}
- else {const s=new TextDecoder().decode(buffer), re=/vertex\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)/g;let m,a=[];while((m=re.exec(s))){a.push(+m[1],+m[2],+m[3]);if(a.length===9){out.push(a);a=[];}if(out.length>250000)throw Error('Limite: 250 mil triângulos.');}if(a.length)throw Error('STL incompleto.');}
- if(!out.length||out.some(t=>t.some(x=>!Number.isFinite(x))))throw Error('STL inválido ou vazio.');return prepareSourceMesh(out);
+ return prepareSourceMesh(readSTLTriangles(buffer));
 }
 export function normalize(ts){return prepareSourceMesh(ts).asMillimeters();}
 // STL has no unit metadata. Check physical limits only once a scale is known.
@@ -148,6 +150,7 @@ export function validate(p,m){
  if(m?.assemblyParts)p=assemblyHeightParameters(m,p);
  validateAdaptive3DMotion(p);
  validatePlanarStrategy(p);
+ validateWallFinish(p);
  if(isSpecialMill(p)){
   validateTaper(p);
   if(!isMillCompatible(p,p.operation)||p.rotaryAngle!==undefined||p.cylinderTrace||p.rotaryFinish||p.adaptiveEngagement||p.adaptive2dStrategy)
@@ -619,7 +622,8 @@ function* gcodeHeader(result,origin,hybridStops,options){
  if(result.pathArcs?.some(list=>list?.length)||result.pathSmoothLinks?.some(link=>link?.arcs?.length)){
   yield 'G91.1';
   const multiPlane=result.pathArcs?.some(list=>list?.some(arc=>arc.plane&&arc.plane!=='G17'));
-  yield ncMotionComment(multiPlane?'arc3':'arc2',options,p);
+  const helix=p.operation==='profile2d'&&result.pathArcs?.some(row=>row?.[0]?.kind==='helix');
+  yield ncMotionComment(helix?'helicalXY':multiPlane?'arc3':'arc2',options,p);
  }
  if(origin.axisLabel){
   const [,v]=workAxes(origin),axisY=(v[0]?'X':'Y')+(v[0]+v[1]>0?'+':'-');
@@ -786,7 +790,9 @@ export function assertThreeAxisExport(result){
   throw Error('Use a exportação indexada 3+1 para operações com eixo A.');
 }
 export function assertDovetailMotion(result){
+ assertWallFinish(result);
  assertLeadMotion(result);
+ if(result.links?.transferProof)assertContourTransfers(result);
  const form=isLateralForm(result.p)||!!result.formLateral;
  if(!form&&!isUndercutTool(result.p)&&!result.dovetailTrace)return;
  const {modelSize,p,origin}=result;
@@ -915,6 +921,7 @@ export function* postOperationLines(result,options={},inProgram=false,ncBatch){
  assertNcUnits(post,options,options.indexed===true);
  const format=ncOutputFormat(options);
  if(post.custom)throw Error('OFPOST · use gcodeLines / programGcodeLines');
+ verifyContourSpindle(result);
  if(result.p.operation==='tap'||result.p.tool==='tap'||result.tapping){
   assertTapPost(post.id);
   if(options.machine!==undefined&&!machineHolderResultMatches(result,options.machine))throw Error('A máquina mudou. Recalcule o rosqueamento com macho.');
@@ -1062,7 +1069,10 @@ function adaptive2DRegions(model,p,limits,origin,cad){
   if(dxfBottom<limits.bottom-1e-8)throw Error('A profundidade fixa excede o limite inferior de usinagem.');
   return cavities.map(cavity=>{
    const [outer,...islands]=cavity.loops;
-   const floorZ=source==='step'?cavity.planeZ:source==='mesh-cavity'?adaptive2DPlanarFloor(model,cavity,limits.bottom):null;
+   // A planar floor coincident with the requested limit is still a valid
+   // reference for a wall pass. This probe never lowers the cutting limit.
+   const probeBottom=p.adaptive2dFinish?-Infinity:limits.bottom;
+   const floorZ=source==='step'?cavity.planeZ:source==='mesh-cavity'?adaptive2DPlanarFloor(model,cavity,probeBottom):null;
    const limitBottom=floorZ===null?dxfBottom:Math.max(limits.bottom,floorZ);
    const finalZ=source==='step'?cadPocketTarget({...p,cadPocket:cavity},limits)
     :limitBottom+(model.dxf?0:p.allowance);
@@ -1105,7 +1115,8 @@ function adaptive2DLinkTiming(origin,machine,feed,safe){
  };
 }
 
-function generateAdaptive2DRegion(model,p,region,{requestedLimits,origin,strategy,tolerance,hasFixtures,machine,layout},progress){
+function generateAdaptive2DRegion(model,p,region,planning,progress){
+ const {requestedLimits,origin,strategy,tolerance,hasFixtures,machine,layout,repair,checkFixtures,compareLinks}=planning;
  const {outer,islands,boundary,floorZ,limitBottom}=region;
  const lattice=origin.position,oz=lattice[2],ceilZ=z=>oz+Math.ceil((z-oz)*1000-1e-8)/1000;
  const limits=limitBottom===requestedLimits.bottom&&floorZ===null?requestedLimits:{...requestedLimits,enabled:true,bottom:limitBottom};
@@ -1121,7 +1132,7 @@ function generateAdaptive2DRegion(model,p,region,{requestedLimits,origin,strateg
  const [mx,my]=stockMargins(p),clearance=radius+p.allowance+.002;
  if(p.adaptive2dStrategy){
   const bounds={min:[-mx,-my],max:[model.size[0]+mx,model.size[1]+my]};
-  return planPlanarRoughing({model,p,origin,limits,region,protect,bounds,top,bottom,safe,stepdown,tolerance,
+  return planPlanarRoughing({model,p,origin,limits,region,protect,bounds,top,bottom,safe,stepdown,tolerance,hasFixtures,checkFixtures,compareLinks,
    linkTiming:adaptive2DLinkTiming(origin,machine,motionFeedValue(p.feed),safe),progress});
  }
  const stockBounds=p.areaMode==='cad-pocket'&&region.source==='step'&&!hasFixtures&&!strategy&&!layout
@@ -1143,7 +1154,8 @@ function generateAdaptive2DRegion(model,p,region,{requestedLimits,origin,strateg
  if(open)progress?.({message:'Entrada pela borda do bloco em cada camada.'});
  const mode=strategy??'flow';
  const linkTiming=machine&&!open?adaptive2DLinkTiming(origin,machine,motionFeedValue(p.feed),safe):undefined;
- const plan=open?.plan??planAdaptive2D(pocket,{...planOptions,entry,strategy:mode,linkTiming,waveLayout:layout},progress);
+ const repairGuard=repair?clearsModel:null;
+ const plan=open?.plan??planAdaptive2D(pocket,{...planOptions,entry,strategy:mode,linkTiming,waveLayout:layout,repairGuard},progress);
  if(!plan.complete)throw Error('O Adaptativo 2D não limpou a cavidade dentro da tolerância. O percurso incompleto foi bloqueado.');
  const total=key=>plan.layers.reduce((sum,layer)=>sum+(layer[key]??0),0);
  const circularCuts=total('circularCuts');
@@ -1197,7 +1209,7 @@ function bestAdaptive2DRegion(model,p,region,planning,progress){
  const {bounds,seed}=region;
  const span=bounds?.min.map((min,i)=>bounds.max[i]-min);
  if(p.adaptive2dStrategy||!planning.machine||!span||Math.min(...span)<p.diameter*6)
-  return generateAdaptive2DRegion(model,p,region,planning,progress);
+  return generateAdaptive2DRegion(model,p,region,{...planning,repair:true},progress);
  const layoutOptions=[{candidate:region},{candidate:region,layout:'clockwise'}];
  if(Math.min(...span)>=p.diameter*12)layoutOptions.push({candidate:region,layout:'long-straight'});
  const middle=bounds.min.map((min,i)=>min+span[i]/2),axis=span[0]>span[1]?0:1;
@@ -1211,7 +1223,8 @@ function bestAdaptive2DRegion(model,p,region,planning,progress){
   if(recovery&&best)break;
   if(layout)progress?.({message:'Comparando percursos do Adaptativo 2D…'});
   try{
-   const path=generateAdaptive2DRegion(model,p,candidate,{...planning,layout},progress);
+   const repair=!best&&layout===layoutOptions.at(-1).layout;
+   const path=generateAdaptive2DRegion(model,p,candidate,{...planning,layout,repair},progress);
    const duration=simulationTimingSummary(path,planning.machine).duration;
    compared++;
    if(duration<seconds){best=path;seconds=duration;}
@@ -1226,11 +1239,20 @@ function generateExperimentalAdaptive2D(model,p,jobContext,progress){
  const origin=resolveOrigin(model.size,p),limits=resolveMachiningLimits(model.size,p);
  const requestedTolerance=p.meshTolerance??.24,{tolerance}=adaptive2DPrecision(p.diameter,p.step,requestedTolerance);
  const strategy=jobContext.adaptive2dStrategy,hasFixtures=!!jobContext.fixtures?.length;
- const planning={requestedLimits:limits,origin,tolerance,strategy,hasFixtures,
+ // Never trade a known clearance move for a timed link on a guessed machine.
+ if(jobContext.adaptiveAssembly&&p.adaptive2dFinish)validateWallFinish(p,false,true);
+ const compareLinks=!!jobContext.machine&&!jobContext.adaptiveAssembly;
+ const planning={requestedLimits:limits,origin,tolerance,strategy,hasFixtures,compareLinks,
   machine:!p.adaptive2dStrategy&&(strategy||hasFixtures)?null:validateMachineProfile(jobContext.machine)};
+ if(hasFixtures&&p.leads&&p.leads.entry.mode!=='auto')planning.checkFixtures=candidate=>{
+  certifyLeadMotion(candidate);
+  const report=analyzeFixtureCollisions(candidate,jobContext.fixtures,{segments:simulationMotionSegments(candidate)});
+  assertFixtureClearance(report);
+  return report.complete;
+ };
  const refined=tolerance<requestedTolerance;
  if(refined)progress?.({message:'Tolerância de cálculo ajustada para preservar a carga ótima · '+Number(tolerance.toPrecision(6))+' mm.'});
- const regions=adaptive2DRegions(model,p,limits,origin,jobContext.adaptiveCAD);
+ const regions=assignAdaptiveCenters(adaptive2DRegions(model,p,limits,origin,jobContext.adaptiveCAD),p);
  const results=regions.map((region,index)=>{
   const multiple=regions.length>1;
   if(multiple)progress?.({message:'Adaptativo 2D: região '+(index+1)+'/'+regions.length+'…'});
@@ -1246,6 +1268,15 @@ function generateExperimentalAdaptive2D(model,p,jobContext,progress){
  if(results.length===1)return result;
  const stats=results.map(item=>item.adaptive2d),summary=result.adaptive2d;
  summary.regionCount=results.length;
+ if(p.adaptive2dFinish){
+  let offset=0;
+  summary.finish={regions:results.map(item=>{
+   const part=item.adaptive2d.finish;
+   const start=offset+part.start;
+   offset+=item.paths.length;
+   return {...part,start};
+  })};
+ }
  summary.layers=[...new Set(stats.flatMap(item=>item.layers))].sort((a,b)=>b-a);
  summary.floorZ=null;
  summary.effectiveBottom=Math.min(...stats.map(item=>item.effectiveBottom));
@@ -1427,8 +1458,11 @@ export function generate(model,p,progress,jobContext={},surfaceSort){
  if(finishingOptions){p={...p};delete p.leads;}
  if(isFormFinish(p)||wantsFormRough(p))validateFormFinish(p,model);
  if(p?.rotaryFinish)throw Error('X/Z/A · Mach3 · G93');
- if(model?.assemblyParts!==undefined||model?.assemblyIssues!==undefined||p?.assemblyIds!==undefined)
+ if(model?.assemblyParts!==undefined||model?.assemblyIssues!==undefined||p?.assemblyIds!==undefined){
+  // The assembly adapter strips instance IDs before planning the selected stock.
+  if(p?.operation==='adaptive2d')jobContext={...jobContext,adaptiveAssembly:true};
   return generateAssemblyMachining(model,p,progress,jobContext?.futureDrills?{...jobContext,futureDrills:undefined}:jobContext,generate);
+ }
  const machine=jobContext?.machine;
  if(machine!==undefined)p=withMachineHolder(p,machine);
  validatePathSmoothing(p);
@@ -1475,7 +1509,7 @@ export function generate(model,p,progress,jobContext={},surfaceSort){
   return resolveMachiningLimits(model.size,drill);
  });
  let selection=outsideSelection?.selection;
- const keepBoundary=caps?geometry=>{selection=geometry;}:p.operation==='parallel'&&leadProof?.fragments&&finishingOptions.precleared?
+ const keepBoundary=caps||adaptive&&p.areaMode==='faces'?geometry=>{selection=geometry;}:p.operation==='parallel'&&leadProof?.fragments&&finishingOptions.precleared?
   (geometry,radius)=>{leadProof.boundary={geometry,radius};}:undefined;
  const area=outsideSelection?.area??(zContour||scallop||chamfer||drilling||['vcarve','photo','trace'].includes(p.operation)||faceTolerance||profile||p.operation==='adaptive2d'?null:buildArea(model,{...planningParameters,resolution:h},contours||adaptive,parallelCAD?.regions,keepBoundary,caps?.triangles));
  if(caps){
@@ -1487,10 +1521,11 @@ export function generate(model,p,progress,jobContext={},surfaceSort){
  const surfaceGrid=planned?createParallelGrid(model,p,h,planningLimits):null;
  const context=planned?{area,selection,origin:planningOrigin,limits:planningLimits,grid:surfaceGrid?.grid??heightGrid(model,h),geometry:adaptive&&p.meshMode==='adaptive'?createAdaptiveGeometry(model,p):undefined,clipLimits:clipPathToLimits,progress,...(fixtureObstacles?{fixtureObstacles}:{}),...(contours||adaptive&&p.restMachining?{previousOperations:jobContext?.previousOperations}:{})}:null;
  if(surfaceTolerance&&p.operation==='parallel')context.oracle=createSurfaceOracle(model,p,progress,parallelCAD,0,surfaceSort);
+ if(adaptive)context.machine=machine;
  if(adaptive&&p.adaptiveEngagement)context.linkTiming=adaptive2DLinkTiming(context.origin,machine??defaultMachineProfile(),motionFeedValue(p.feed),p.safe);
  const chamferContext=chamfer?{origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p),job:jobContext}:null;
  if(contours&&p.leads)context.pocketLeads=createPocketLeadPlan(p,model,planningParameters);
- let result=chamfer?generateChamfer(model,p,chamferContext,chamferEdges(model,p,chamferContext)):scallop?generateScallop(model,p,{origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p),leadProof,fixtureObstacles},progress):zContour?generateZContour(model,p,{origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p),leadProof},progress):p.operation==='vcarve'?generateVectorCarve(model,p):p.operation==='photo'?generatePhoto(model,p):p.operation==='trace'?generateTrace(model,p,jobContext):p.operation==='adaptive2d'?generateExperimentalAdaptive2D(model,p,jobContext,progress):millingHoles?planMilledHoles(model,p):p.operation==='tap'?generateTapping(model,p,drillingContext(model,p),machine,jobContext?.postProcessor):drilling?generateDrilling(model,p,drillingContext(model,p)):profile&&p.areaMode==='model-lines'?generateLineContour(model,p,jobContext):profile?generateProfile2D(model,p,{origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p)},progress):adaptive?generateAdaptive3D(model,p,context,progress):contours?(p.contourMultiLayer||model.dxf||cadPocket&&planningParameters.areaCavities.length>1?generateLayeredContours2D(model,p,context,planningParameters):generateContours2D(model,planningParameters,cadPocket?{...context,cutZ:cadPocketTarget(p,context.limits)}:context)):surfaceTolerance?generateToleranceSurface(model,p,context,progress):faceTolerance?applyFaceResolution(model,p,generateFace(model,p)):generateUnrestricted(model,p,jobContext?.[parallelGridReplay]);
+ let result=chamfer?generateChamfer(model,p,chamferContext,chamferEdges(model,p,chamferContext)):scallop?generateScallop(model,p,{origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p),leadProof,fixtureObstacles},progress):zContour?generateZContour(model,p,{origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p),leadProof},progress):p.operation==='vcarve'?generateVectorCarve(model,p):p.operation==='photo'?generatePhoto(model,p):p.operation==='trace'?generateTrace(model,p,jobContext):p.operation==='adaptive2d'?generateExperimentalAdaptive2D(model,p,jobContext,progress):millingHoles?planMilledHoles(model,p):p.operation==='tap'?generateTapping(model,p,drillingContext(model,p),machine,jobContext?.postProcessor):drilling?generateDrilling(model,p,drillingContext(model,p)):profile&&p.areaMode==='model-lines'?generateLineContour(model,p,jobContext):profile?generateProfile2D(model,p,{profileSpindle:jobContext?.profileSpindle,assemblyProfile:jobContext?.assemblyProfile,origin:resolveOrigin(model.size,p),limits:resolveMachiningLimits(model.size,p)},progress):adaptive?generateAdaptive3D(model,p,context,progress):contours?(p.contourMultiLayer||model.dxf||cadPocket&&planningParameters.areaCavities.length>1?generateLayeredContours2D(model,p,context,planningParameters):generateContours2D(model,planningParameters,cadPocket?{...context,cutZ:cadPocketTarget(p,context.limits)}:context)):surfaceTolerance?generateToleranceSurface(model,p,context,progress):faceTolerance?applyFaceResolution(model,p,generateFace(model,p)):generateUnrestricted(model,p,jobContext?.[parallelGridReplay]);
  if(cadPocket){
   result.p=p;
   if(planningParameters.areaCavities.length>1)result.contours.cadPocketFloorZs=planningParameters.areaCavities.map(floor=>floor.planeZ);
@@ -1509,6 +1544,13 @@ export function generate(model,p,progress,jobContext={},surfaceSort){
  // A vertical contour must stay complete. Reject an obstruction in the
  // final collision check instead of silently removing one or more windows.
  if(fixtureObstacles&&!isVerticalProfile(p)&&!p.leads&&!chamfer&&p.tool!=='barrel'&&p.tool!=='roundover'&&p.tool!=='form'&&p.tool!=='face-mill'&&p.areaMode!=='model-lines'&&(indexed||jobContext.rotaryRetry||!zContour&&!scallop)&&!adaptive&&!drilling&&!['vcarve','photo','trace','adaptive2d'].includes(p.operation))applyFixtureAvoidance(model,result,fixtureObstacles,progress,finishingOptions?{oracle:context?.oracle}:null);
+ if(contours&&p.tool==='flat'&&!indexed){
+  const profile=machine??defaultMachineProfile();
+  result=optimizeContourTransfers(model,result,fixtureObstacles,trial=>{
+   if(trial.p.leads)certifyLeadMotion(trial);
+   return simulationTimingSummary(trial,profile).duration;
+  });
+ }
  if(finishingOptions){
   result.p={...result.p,leads:finishingOptions};
   addFinishingLeads(model,result,leadProof,context?.oracle,fixtureObstacles,progress);
@@ -1528,6 +1570,7 @@ export function generate(model,p,progress,jobContext={},surfaceSort){
  // collisions against the shaft, holder or machine fixture geometry.
  const ceiling=result.limits.assumesClearedAbove?Math.max(result.limits.stockTop,p.allowance??0):result.limits.stockTop;
  assertToolReach(p,Math.max(0,ceiling-lowest));
+ if(result.p.adaptive2dFinish)sealWallFinish(result);
  if(result.p.leads)certifyLeadMotion(result);
  if(result.formLateral)assertDovetailMotion(result);
  if(isFormFinish(p)&&Math.max(ceiling,p.top)-lowest>=p.flute-1e-8)
@@ -1554,11 +1597,13 @@ export function generate(model,p,progress,jobContext={},surfaceSort){
   const envelope=tapClearanceEnvelope(result);
   result.fixtureReport=analyzeFixtureCollisions(envelope,fixtures,{segments:simulationMotionSegments(envelope)});
   assertFixtureClearance(result.fixtureReport);
-  if(millingHoles||isVerticalProfile(p)&&result.pathArcs.some(arcs=>arcs.length)){
+  if(result.p.adaptive2dFinish&&!result.fixtureReport.complete)throw Error('Informe o alcance, a haste e o porta-ferramenta para verificar o acabamento junto aos fixadores.');
+  const contourHelix=profile&&result.pathArcs?.some(row=>row?.[0]?.kind==='helix');
+  if(millingHoles||contourHelix||isVerticalProfile(p)&&result.pathArcs.some(arcs=>arcs.length)){
    // Controller selection does not invalidate a calculated toolpath. Check
    // both executable forms now: an inward chord can approach a mandrel
    // more closely than the native arc, even within machining tolerance.
-   const linear=millingHoles?{...result,motionPost:'linear'}:{...result,pathArcs:undefined};
+   const linear=millingHoles||contourHelix?{...result,motionPost:'linear'}:{...result,pathArcs:undefined};
    const report=analyzeFixtureCollisions(linear,fixtures,{segments:simulationMotionSegments(linear)});
    assertFixtureClearance(report);
    result.fixtureReport.linearCheckedSegments=report.checkedSegments;

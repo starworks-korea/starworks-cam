@@ -101,6 +101,8 @@ export function stepCircleArcs(row,origin,center){
  return arcs;
 }
 export function validatedPathArcs(result,index,origin){
+ if(result.p?.operation==='profile2d'&&result.pathArcs?.[index]?.[0]?.kind==='helix')
+  return validateHelixRow(result,index,origin,arcWork,arcRound);
  if(result.p?.operation==='screwSeat'&&result.pathArcs?.[index]?.length===0)return [];
  if(['bore','thread','screwSeat'].includes(result.p?.operation))return validateHelixRow(result,index,origin,arcWork,arcRound);
  const row=result.paths[index],source=result.pathArcs?.[index];if(!Array.isArray(source)||!row)return [];

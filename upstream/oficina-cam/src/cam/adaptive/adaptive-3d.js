@@ -5,7 +5,7 @@ import {squaredBoundaryDistance} from '../boundary-distance.js';
 import {createConventionalGrid} from '../conventional-kernel.js';
 import {adaptive3DMotion} from './adaptive-3d-motion.js';
 import {stockMargins} from '../../geometry/stock.js';
-import {cutterProfile,validateSpecialMill} from '../../tools/cutter.js';
+import {cutterProfile,getToolReach,validateSpecialMill} from '../../tools/cutter.js';
 import {createEngagementRoughing,validateEngagementRoughing} from './adaptive-3d-load.js';
 import {planHybridLevel} from './adaptive-hybrid.js';
 import {createAdaptiveGeometry} from './adaptive-geometry.js';
@@ -17,6 +17,9 @@ import {smoothAdaptiveCorners} from './adaptive-corners.js';
 import {adaptiveFrontIsolines,smoothAdaptiveFront,adaptiveClearanceBound} from './adaptive-fronts.js';
 import {createRestStock} from '../3d/rest-stock.js';
 import {createFaceSideEntry} from '../face-side-entry.js';
+import {verifiedOpenEnds} from '../2d/open-ends.js';
+import {openSlotEntry,slotRoom,conventionalSlotRow} from './adaptive-open-slot.js';
+import {openEndsCovered} from './adaptive-open-coverage.js';
 
 // Both roughing strategies share sections, stock limits and transfer heights.
 // Legacy projects keep the original offset contours unless explicitly opted in.
@@ -60,7 +63,13 @@ function compactFixtureFront(row,tolerance,safeModel){
  return row.filter((_,i)=>keep[i]);
 }
 
-export function generateAdaptive3D(model,p,{grid,area,selection,origin,limits,geometry,previousOperations,fixtureObstacles,linkTiming},progress=()=>{}){
+export function generateAdaptive3D(model,p,context,progress=()=>{}){
+ // A failed optional opening must not leak sweeps, anchors or links to
+ // later planes. Retry the original planner with a fresh stock instead.
+ return plan3D(model,p,context,progress,true)??plan3D(model,p,context,progress,false);
+}
+
+function plan3D(model,p,{grid,area,selection,origin,limits,geometry,previousOperations,fixtureObstacles,linkTiming,machine},progress,allowOpen){
  validateAdaptive3D(p);
  const controlled=p.adaptiveEngagement===true;
  const preferences=p.leads?.enabled?spatialLeadPreferences(model,p):null;
@@ -167,7 +176,14 @@ export function generateAdaptive3D(model,p,{grid,area,selection,origin,limits,ge
  const rounded=point=>{const axes=origin.axes??[[1,0,0],[0,1,0],[0,0,1]],delta=point.map((v,i)=>v-origin.position[i]),work=axes.map(axis=>Number(axis.reduce((sum,v,i)=>sum+v*delta[i],0).toFixed(3)));return origin.position.map((v,i)=>v+work.reduce((sum,n,j)=>sum+n*axes[j][i],0));};
  const twoPi=2*Math.PI;
  const sideEntry=createFaceSideEntry(model,p,limits,rounded,fixtureObstacles,selection);
- const sideGeometry=sideEntry?(geometry??createAdaptiveGeometry(model,p)):null;
+ const candidate=allowOpen&&selection&&!limits.assumesClearedAbove
+  ?verifiedOpenEnds({model,p,boundary:selection,z:top,progress,hasFixtures:!!fixtureObstacles,machine}):null;
+ const slot=candidate&&Math.min(p.flute,getToolReach(p))>=p.top-Math.max(target,candidate.floor+p.allowance+.002)+.004?candidate:null;
+ const sideGeometry=sideEntry||slot?(geometry??createAdaptiveGeometry(model,p)):null;
+ const cadGuard=p.cadFaces!==undefined?(model.cadTessellationToleranceMM??0):0;
+ const slotGuard=core+p.allowance+.004+cadGuard;
+ const slotDistance=slot?slotRoom(slot,slot.pad,slotGuard):null;
+ const slotEntry=slot&&controlled?openSlotEntry(slot,{radius:core,orbit,clearance:slotGuard,radialEngagement:p.adaptiveLoad}):null;
  const remember=(row,arcs=[])=>{let arcIndex=0;for(let i=0;i<row.length;i++){while(arcIndex<arcs.length&&arcs[arcIndex].end<i)arcIndex++;const arc=arcs[arcIndex];if(arc&&i>arc.start&&i<arc.end)continue;const a=row[i],key=Math.floor(a[0]/h)+','+Math.floor(a[1]/h),old=anchors.get(key);if(!old||a[2]<old[2])anchors.set(key,a);}};
  // Remaining heights are conservative: only fully swept cells are lowered.
  // Inflating the capsule by half a cell diagonal includes every cell touched
@@ -232,6 +248,32 @@ export function generateAdaptive3D(model,p,{grid,area,selection,origin,limits,ge
   previousGeometry=levelGeometry;previousMask=mask;
   if(!meshAdaptive&&sameFineGeometry){levels.push({...level,pathStart,pathEnd:pathStart,pathCount:0,loops:0,entries:0,removedVolume:0,sameFineGeometry:true});continue;}
   if(level.kind==='main'){entryDisks=cycleDisks;cycleDisks=[];hash.clear();if(adaptiveBoundarySweeps)for(const list of adaptiveBoundarySweeps)list.length=0;}
+  // At this height the rectangular floor is still open. Check the whole
+  // rounded sweep against both the clipped part and the extended selection.
+  const opening=slot&&level.kind==='main'&&z>=slot.floor+p.allowance+.002-1e-9&&
+   (!controlled||slotEntry);
+  const projection=opening?(levelGeometry??sideGeometry.level(z)):null;
+  const openClearance=(x,y)=>{
+   const room=slotDistance(x,y);
+   return (room<slotGuard?room:Math.min(room,projection.query(x,y).distance))-cadGuard;
+  };
+  const openSafe=(row,extra=0)=>{
+   if(!row.every(q=>slotDistance(q[0],q[1])>=slotGuard+extra-1e-9))return false;
+   for(let i=1;i<row.length;i++){
+    if(projection.segmentClearance(row[i-1],row[i])<slotGuard+extra-1e-9)return false;
+    if(fixtureObstacles&&!fixtureObstacles.segmentClear(row[i-1],row[i],extra))return false;
+   }
+   return true;
+  };
+  if(opening&&!controlled){
+   const row=conventionalSlotRow(slot,{radius:r,step:p.adaptiveLoad,guard:slotGuard,round:rounded,z,safe:openSafe});
+   if(!row||!openEndsCovered(slot,[row],r,p.allowance,meshTolerance,z))return null;
+   append(row,p.feed,z+.5);
+   for(let i=1;i<row.length;i++)levelRemoved+=addSweep(row[i-1],row[i],z);
+   loops++;
+   levels.push({...level,pathStart,pathEnd:paths.length,pathCount:1,loops:1,entries:0,removedVolume:levelRemoved,openEndsCovered:true});
+   continue;
+  }
   const modelDistance=levelGeometry?.distanceAt??((x,y)=>levelGeometry.query(x,y).distance);
   const blocked=(controlled&&levelGeometry?.collides)||((a,b,required)=>levelGeometry.segmentClearance(a,b)<required);
   const threshold=r+p.allowance+diag+.004,layer=native?.layer(mask,fresh,threshold,z);
@@ -297,7 +339,12 @@ export function generateAdaptive3D(model,p,{grid,area,selection,origin,limits,ge
    // The discovery grid erodes a wall twice (highest facet per cell and
    // cutter clearance). Resolve the uncertain band against the actual part
    // before measuring coverage, including curved pocket walls.
+   const room=opening?openClearance:clearance,certify=opening?openSafe:safeModel;
    const centers=Uint8Array.from(labels,(id,k)=>{
+    if(opening){
+     const x=x0+(k%nx+.5)*h,y=y0+(Math.floor(k/nx)+.5)*h;
+     return room(x,y)>=r+p.allowance+.004?0:1;
+    }
     if(id>=0)return 0;
     if(!mask[k]||distance[k]<threshold-3*diag)return 1;
     const x=x0+(k%nx+.5)*h,y=y0+(Math.floor(k/nx)+.5)*h;
@@ -308,12 +355,17 @@ export function generateAdaptive3D(model,p,{grid,area,selection,origin,limits,ge
    // The hybrid pass also checks the junctions of the emitted segments.
    const contactShare=hybrid ? .65 : 1;
    report(contact,0,true);
-   const stats=engagement.planLevel({level,components,reach,clearance,safeModel,levelGeometry,
+   const stats=engagement.planLevel({level:opening?{...level,open:slotEntry,openSlot:slot}:level,components,reach,clearance:room,safeModel:certify,levelGeometry,
     onCoverage:covered=>report(contact,covered*contactShare)});
+   if(opening){
+    if(!stats?.reachableArea)return null;
+    stats.openEndsCovered=openEndsCovered(slot,paths.slice(pathStart),r,p.allowance,meshTolerance,z);
+    if(!stats.openEndsCovered||stats.unresolved)return null;
+   }
    if(hybrid&&paths.length>pathStart){
     const junctions='Verificando as junções do percurso híbrido…';
     report(junctions,contactShare,true);
-    planHybridLevel({paths,pathStart,pathRampEnds,pathExactStops,hybridLinks,engagement,level,safeModel,
+    planHybridLevel({paths,pathStart,pathRampEnds,pathExactStops,hybridLinks,engagement,level,safeModel:certify,
      onProgress:checked=>report(junctions,contactShare+(1-contactShare)*checked),
      p,bounds:{min:[stockMinX,stockMinY],max:[stockMaxX,stockMaxY]},deviation:linkTiming?.machine?.junctionDeviation??.02});
    }

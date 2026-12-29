@@ -126,7 +126,8 @@ export function planLeadChains(chains,p,origin,limits,planner){
 function signature(result){
  const {p,origin,modelSize,paths,pathArcs,pathRampEnds,pathFeeds,pathContinuations,pathEntryHeights,pathRetractHeights}=result;
  const finish=isFinishingLeadOperation(p.operation);
- const safe=finish&&Number.isFinite(p.safe)?Math.min(p.safe,result.finishingLeads?.safeZ??p.safe):p.safe;
+ const minimum=finish?result.finishingLeads?.safeZ:p.adaptive2dFinish?result.adaptive2d?.finish?.safeZ:undefined;
+ const safe=Number.isFinite(p.safe)&&minimum!==undefined?Math.min(p.safe,minimum):p.safe;
  return leadFingerprint([p.leads,leadGeometryKey(p),p.operation,p.tool,p.diameter,p.flute,p.reach,p.top,safe,p.feed,p.plunge,p.depth,
   p.allowance,p.profileOffsetEnabled,p.profileOffset,p.profileLineSide,p.silhouetteSide,origin?.position,origin?.axes,modelSize,
   paths,pathArcs,pathRampEnds,pathFeeds,pathContinuations,pathEntryHeights,pathRetractHeights,

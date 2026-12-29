@@ -386,12 +386,19 @@ pub fn round_corners(paths: &[Path], base: f64, rho: f64) -> Result<Vec<Path>, S
 }
 
 /// 밖의 엔진이 낸 움직임을 옮긴다. 같은 높이로 이어진 점은 원호와 긴 선으로 되돌린다
-fn put_ext(b: &mut Bld, ext: &[Ext], tol: f64) {
+fn put_ext(b: &mut Bld, ext: &[Ext], tol: f64, bow: f64, top: f64) {
     let mut i = 0;
     while i < ext.len() {
         let m = ext[i];
         let q = [m[1], m[2], m[3]];
-        if m[0] == 0.0 { b.rapid(q); i += 1; continue }
+        if m[0] == 0.0 {
+            // 이미 비운 자리로 다시 내려갈 때도 윗면 아래는 절삭 이송으로. 원호로 바꾸며 bow 만큼 얇은 살이 남을 수 있다
+            if q[2] < top - 1e-6 && q[2] < b.p[2] - 1e-6 {
+                b.rapid([q[0], q[1], b.p[2].min(top + 0.5).max(q[2])]);
+                b.line(q, b.fp);
+            } else { b.rapid(q) }
+            i += 1; continue
+        }
         let mut j = i;
         while j < ext.len() && ext[j][0] == 1.0 && ext[j][4] == m[4] && (ext[j][3] - b.p[2]).abs() < 1e-7 { j += 1 }
         if j < i + 2 { b.line(q, m[4]); i += 1; continue }
@@ -399,7 +406,7 @@ fn put_ext(b: &mut Bld, ext: &[Ext], tol: f64) {
         p.extend(ext[i..j].iter().map(|m| [m[1], m[2]]));
         p.dedup_by(|a, c| dist(*a, *c) < 1e-7);
         let z = b.p[2];
-        for s in fit_arcs(&p, tol) { b.seg(&s, z, m[4]) }
+        for s in fit_path(&p, tol, bow) { b.seg(&s, z, m[4]) }
         i = j;
     }
 }
@@ -418,7 +425,8 @@ pub fn pocket(op: &Op, t: &Tool, paths: &[Path], ext: Option<&[Ext]>) -> Result<
         if e.is_empty() { return Err("동적 포켓 경로가 비어 있습니다.".into()) }
         if t.kind != "flat" { return Err("동적 포켓은 평 엔드밀을 골라 주십시오.".into()) }
         b.over([e[0][1], e[0][2]], op.top + op.retract, op.top + op.retract);
-        put_ext(&mut b, e, 0.004);
+        // 벽에 남긴 살의 1/4 까지만 원호로 부풀게 둔다
+        put_ext(&mut b, e, 0.004, ((op.leave + op.finish) * 0.25).clamp(0.02, 0.1), op.top);
         let q = b.p;
         b.rapid([q[0], q[1], op.top + op.retract]);
     }

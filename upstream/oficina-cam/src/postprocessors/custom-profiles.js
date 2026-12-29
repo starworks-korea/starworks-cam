@@ -288,6 +288,16 @@ export function validatePostCollection(data){
 }
 // These revision IDs are shared with the two sample .ofcam projects.
 // A changed recipe must receive a new ID, just like a user edit.
+// Ordinary library records, independently editable even though the two
+// machines share the contributor's single-tool XYZ reference program.
+function singleToolReference(id,manufacturer,model){
+ return {...fields,id,manufacturer,model,name:manufacturer+' '+model+' · XYZ (experimental)',
+  description:'Experimental · G54, single tool, no M6 or G43. Verify units, offsets and helical interpolation on your controller.',
+  extension:'NC',offsets:'G54',exact:false,fullCircles:true,maxSweep:360,helical:true,modal:true,spinDelay:0,
+  units:{...profileUnitDefaults({templates:defaults}),inch:true},
+  templates:{...defaults,fileStart:'%',fileEnd:'%',programStart:'O{programNumber}\n{unit}\nG90 G17\nG80 G49 G40',
+   exact:'',preselect:'',toolChange:'',compOn:'',compOff:'',coolantOff:'M09',stop:'M05'}};
+}
 function referenceProfiles(){
  const base={...fields,toolMode:'automatic',lengthComp:true};
  return [
@@ -305,14 +315,19 @@ function referenceProfiles(){
    extension:'mpf',arcMode:'radius',maxSweep:120,toolBy:'name',toolNames:'1=END_MILL_4\n2=BALL_4',lineNumbers:true,comments:'semicolon',
    templates:{...defaults,programStart:'G710 G17 G90 G94 G40',toolChange:'T="{toolName}"\nM6',afterTool:'G710 G90 G40',
     preselect:'T="{nextToolName}"',compOn:'D{cuttingEdge}',compOff:'D0',linear:'G1 X{x} Y{y} Z{z} F{feed}',ramp:'G1 X{x} Y{y} Z{z} F{feed}',
-    cw:'G2 X{x} Y{y} Z{z} CR={radius} F{feed}',ccw:'G3 X{x} Y{y} Z{z} CR={radius} F{feed}',dwell:'G4 F{dwell}',exact:'G60 G601',sync:'STOPRE'}}
+    cw:'G2 X{x} Y{y} Z{z} CR={radius} F{feed}',ccw:'G3 X{x} Y{y} Z{z} CR={radius} F{feed}',dwell:'G4 F{dwell}',exact:'G60 G601',sync:'STOPRE'}},
+  singleToolReference('custom-976a3fdcda83492ea2c8ff41edf7b362','ADTECH','4646'),
+  singleToolReference('custom-70a3945b6d4349118908b6d181a73558','SZGH','1000')
  ];
 }
+export const CUSTOM_POST_DEFAULTS_REVISION='2';
 export function seedDefaultPosts(storage=appStorage()){
- if(!storage||storage.getItem(CUSTOM_POST_DEFAULTS_KEY)==='1')return;
+ const revision=storage?.getItem(CUSTOM_POST_DEFAULTS_KEY);
+ if(!storage||revision===CUSTOM_POST_DEFAULTS_REVISION)return;
  const items=listProfiles(storage),count=items.length;
  const norm=value=>value.trim().toLowerCase().replace(/\s+/g,' ');
- for(const ref of referenceProfiles()){
+ // Version 1 users may have deleted either of the first two examples.
+ for(const ref of referenceProfiles().slice(revision==='1'?2:0)){
   if(items.length>=MAX_CUSTOM_POSTS)break;
   // Older builds distributed these as .ofpost imports with random IDs.
   // Respect any existing copies, including renamed or edited versions.
@@ -321,7 +336,7 @@ export function seedDefaultPosts(storage=appStorage()){
   items.push(ref);
  }
  if(items.length>count)storage.setItem(CUSTOM_POST_KEY,JSON.stringify(validatePostCollection(items)));
- storage.setItem(CUSTOM_POST_DEFAULTS_KEY,'1');
+ storage.setItem(CUSTOM_POST_DEFAULTS_KEY,CUSTOM_POST_DEFAULTS_REVISION);
 }
 export function listProfiles(storage=appStorage()){
  const items=validatePostCollection(JSON.parse(storage?.getItem(CUSTOM_POST_KEY)??'[]'));

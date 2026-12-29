@@ -79,7 +79,11 @@ function chainSide(parts,closed,points){
    if(closed&&!area)throw issue(sideError,part.id);
    s=closed?(left===(area>0)?'inside':'outside'):(left?'left':'right');
   }else if(!closed||!['inside','outside'].includes(s))throw issue(sideError,part.id);
-  if(side&&side!=='auto'&&side!==s)throw issue(sideError,...parts.filter(q=>q.part.edge.side&&q.part.edge.side!=='auto').map(q=>q.part.id));
+  if(side&&side!=='auto'&&side!==s){
+   const error=issue(sideError,...parts.filter(q=>q.part.edge.side&&q.part.edge.side!=='auto').map(q=>q.part.id));
+   error.conflictingSides=true;
+   throw error;
+  }
   side=s;
  }
  return side;

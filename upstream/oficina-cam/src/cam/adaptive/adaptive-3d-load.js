@@ -1,7 +1,9 @@
+import {createOpenEndCoverage} from './adaptive-open-coverage.js';
 import {trochoidalPasses} from './adaptive-trochoidal.js';
 import {adaptive3DMotion,validateAdaptive3DMotion} from './adaptive-3d-motion.js';
 import {sweptStock,coverageLedger,certifyTransferEngagement,sweepAlreadyClear,sameRoundedDirection} from './adaptive-2d.js';
 import {traceAdaptive2DWave} from './adaptive-2d-wave.js';
+import {repairPlanarCorners} from './adaptive-2d-corner-repair.js';
 import {adaptiveLinkSweepIsClear} from './adaptive-2d-links.js';
 import {adaptiveEnvelopeSpiral} from './adaptive-3d-spiral.js';
 import {createHybridLinks} from './adaptive-hybrid-links.js';
@@ -174,13 +176,32 @@ export function createEngagementRoughing({model,p,top,origin,bounds,grid,append,
   const target=[];
   if(!planar)for(let id=0;id<reach.length;id++)if(stockCell[id]&&reach[id]*h*h<=radius*radius)target.push(id);
   const coverage=planar?coverageLedger(grid,{stockBounds:bounds},radius,tolerance-h*.4):coverageLedger({hx:h,hy:h,nx,ny,x0:x0+h/2,y0:y0+h/2,target},{stockBounds:bounds},radius,tolerance);
+  // The coarse grid can declare completion while a narrow cusp still
+  // intersects a stock face. Use only cuts from this stock, in order.
+  const slot=planar?.openSlot??level.openSlot;
+  if(slot){
+   const tol=Math.min(tolerance,p.meshTolerance??tolerance);
+   const edgeCoverage=createOpenEndCoverage(slot,radius,p.allowance,tol);
+   // Also follow the two reachable banks when the discovery cells are
+   // coarse. The last tool radius before a blind corner is not reachable.
+   const {axis,across,lo,hi,min,max,ends}=slot;
+   const banks=!planar&&createOpenEndCoverage({
+    axis:across,across:axis,ends:[{edge:lo+p.allowance},{edge:hi-p.allowance}],
+    lo:min[axis]+(ends.some(e=>e.sign<0)?0:radius+p.allowance+.005),
+    hi:max[axis]-(ends.some(e=>e.sign>0)?0:radius+p.allowance+.005)
+   },radius,0,tol);
+   const {accept,complete}=coverage;
+   coverage.accept=(a,b)=>{accept(a,b);edgeCoverage.accept(a,b);if(banks)banks.accept(a,b);};
+   coverage.complete=()=>complete()&&edgeCoverage.complete()&&(!banks||banks.complete());
+  }
   for(const [a,b] of history)coverage.accept(a,b);
   const initialArea=coverage.areas().remainingArea;
   let removedVolume=0,loops=0,entries=0;
   const summary=()=>({removedVolume,loops,entries,unresolved:coverage.complete()?0:1,...coverage.areas()});
   if(coverage.complete())return summary();
   const connect=optimizeLinks&&linkTiming?.machine&&retractHeight
-   ?createHybridLinks({bounds,radius,z,p,origin,snap,safeModel,linkTiming,retractHeight,linkSegments,stats}):null;
+   ?createHybridLinks({bounds,radius,z,p,origin,snap,safeModel,linkTiming,retractHeight,linkSegments,stats,
+    longLinks:planar?.longLinks}):null;
   const certifiedAir=(index,a,b)=>index.coversAxis(a,b)||sweepAlreadyClear(index,a,b,radius);
   const safe=(a,b)=>safeModel([[...a,z],[...b,z]])&&(!upperStock||certifiedAir(upperStock,a,b));
   const check=(index,a,b)=>{
@@ -199,8 +220,8 @@ export function createEngagementRoughing({model,p,top,origin,bounds,grid,append,
   }
   // The retract and approach are decided from the material present BEFORE
   // this row. Only then may its sweep lower the grid used for later rapids.
-  function output(row,feed,entryHeight,rampEnd=0){
-   if(!rampEnd){
+  function output(row,feed,entryHeight,rampEnd=0,compact=true){
+   if(!rampEnd&&compact){
     // Removing an intermediate stop on an identical quantized ray changes
     // neither the swept material nor the verified order of that material.
     const straight=[];
@@ -281,6 +302,14 @@ export function createEngagementRoughing({model,p,top,origin,bounds,grid,append,
    });
    return prior!==stats.trochoidal.cycles;
   }
+  // A verified stock opening can seed the same fronts as a helical
+  // opening. Its air approach and cutting chords share this level's stock.
+  const startOpen=planar?.open??level.open;
+  if(startOpen){
+   startOpen({seeds,runCycles:useCycles?runCycles:null,safe,stock,certifiedAir,snap,seedHeading,
+    opening:(center,orbit)=>helix(center,orbit,z,z,Math.tan(Math.PI*p.adaptiveRampAngle/180),tolerance,snap,safe)});
+   if(seeds.length)entries++;
+  }
   if(external&&useCycles){
    // A stock-edge start needs no helix: keep the entire initial orbit
    // outside the blank. Its chords are checked but never credited as cuts.
@@ -343,7 +372,7 @@ export function createEngagementRoughing({model,p,top,origin,bounds,grid,append,
   // Grow the opening with a continuous outward spiral. The wall can clip
   // an individual angular step. Stop after one unproductive revolution;
   // local fronts handle pockets that split or extend around islands.
-  function growPocket(center,orbit,start,anchors){
+  function growPocket(center,orbit,start,anchors,ring){
    let position=start,angle=0,rho=orbit,turn=0,turnStart=orbit;
    const points=[position];
    const chordError=Math.min(tolerance*.55,radialEngagement*.09);
@@ -373,6 +402,10 @@ export function createEngagementRoughing({model,p,top,origin,bounds,grid,append,
    if(points.length>1){
     output(points.map(point=>[...point,z]),p.feed,z+.5);loops++;
     anchors.push(seedHeading(points.at(-1),points.at(-2)));
+    if(planar?.slot&&ring){
+     const turns=planar.slot({center,ring,spiral:points,bounds,grid,radius,clearance,radialEngagement,tolerance,snap,safe,check});
+     if(turns){commit(turns);stats.slotTurns=true;}
+    }
    }
   }
   for(const component of components){
@@ -398,19 +431,46 @@ export function createEngagementRoughing({model,p,top,origin,bounds,grid,append,
     stock.accept(a,b);coverage.accept(a,b);remember(a,b);anchors.push(seedHeading(a,b));
    }
    output(path,p.plunge,upperZ+.5,path.length-1);entries++;
-   if(!useCycles||automatic)growPocket(center,orbit,ring[0],anchors);
+   if(!useCycles||automatic)growPocket(center,orbit,ring[0],anchors,ring);
    if(useCycles&&!coverage.complete()&&!runCycles(center,orbit,ring,anchors)&&!automatic){
     growPocket(center,orbit,ring[0],anchors);
    }
    followFront(anchors);
   }
   if(planar&&!coverage.complete()){
-   const fringe=coverage.stranded(20000);
-   const edgeOnly=fringe.length>0&&fringe.every(id=>room(...grid.point(id))<=clearance);
-   return {...summary(),edgeOnly};
+   const edgeOnly=()=>{
+    const fringe=coverage.stranded(20000);
+    return fringe.length>0&&fringe.every(id=>room(...grid.point(id))<=clearance);
+   };
+   const before={...summary(),edgeOnly:edgeOnly()};
+   const repairBounds=entries&&planar.repairBounds?.(before);
+   if(!repairBounds)return before;
+   repairPlanarCorners({bounds:repairBounds,clearance,grid,coverage,stock,radius,angle:engagementLimitDegrees,tolerance,
+    snap,safe,check,
+    emit(row){
+     for(let i=1;i<row.length;i++){
+      remember(row[i-1],row[i]);
+      stats.cuts++;
+      stats.verifiedLength+=distance(row[i-1],row[i]);
+     }
+     // Preserve the certified intervals, including collinear micro-cuts.
+     output(row.map(point=>[...point,z]),p.feed,z+.5,0,false);
+     loops++;
+    }
+   });
+   return {...summary(),edgeOnly:edgeOnly()};
   }
   return summary();
  }
- return {stats,planLevel,linkSegments,
+ // An optional open front may exhaust its own bounded search. Never
+ // carry its stock into the fallback or suppress other calculation errors.
+ function tryLevel(options){
+  try{return planLevel(options);}
+  catch(error){
+   if(options.level.openSlot&&error.message===budgetError)return null;
+   throw error;
+  }
+ }
+ return {stats,planLevel:tryLevel,linkSegments,
   hybridMemo:index=>mainCount>1?hybridLog(index,mainIndex===mainCount):null};
 }

@@ -1,7 +1,8 @@
 import {camKernel} from '../cam-kernel.js';
 import {createCavityGeometry} from '../3d/cavity.js';
 import {adaptive2DFronts} from './adaptive-2d-front.js';
-import {traceAdaptive2DWave} from './adaptive-2d-wave.js';
+import {maximumCutChecks,traceAdaptive2DWave} from './adaptive-2d-wave.js';
+import {repairPlanarCorners} from './adaptive-2d-corner-repair.js';
 import {adaptive2DHelixOrbit,adaptive2DHelixSteps} from './adaptive-2d-entry.js';
 import {traceAdaptive2DOpenSpiral} from './adaptive-2d-open.js';
 
@@ -1115,7 +1116,8 @@ export function adaptive2DPrecision(diameter,radialEngagement,requestedTolerance
  return {engagementDegrees,tolerance:Math.min(requestedTolerance,diameter/8,radialEngagement/2)};
 }
 
-export function planAdaptive2D({outer,islands=[]},{tool,diameter,stepdown,radialEngagement,stockToLeave=0,topZ,bottomZ,safeZ,entry,tolerance=.2,strategy='baseline',lattice,linkTiming,waveLayout},progress){
+export function planAdaptive2D({outer,islands=[]},{tool,diameter,stepdown,radialEngagement,stockToLeave=0,topZ,bottomZ,safeZ,
+ entry,tolerance=.2,strategy='baseline',lattice,linkTiming,waveLayout,repairGuard},progress){
  if(!['baseline','shortened','transfers','circular','fronts','flow'].includes(strategy))throw Error('Unknown adaptive simulation strategy.');
  if(tool!=='flat')throw Error('Adaptive 2D requires a flat-end mill.');
  if(![stepdown,stockToLeave,topZ,bottomZ,safeZ].every(Number.isFinite)||
@@ -1164,6 +1166,28 @@ export function planAdaptive2D({outer,islands=[]},{tool,diameter,stepdown,radial
      if(!repair.added||!coverage.areas().remainingBeyondTolerance)break;
     }
     append('retract',[...position,safeZ]);
+   }
+   if(repairGuard&&coverage.areas().remainingBeyondTolerance>0){
+    repairPlanarCorners({bounds:geometry,clearance,grid,coverage,stock,radius,angle:engagementDegrees,tolerance,snap,
+     safe:(a,b)=>geometry.segment(a,b)>=clearance-1e-9&&repairGuard(a,b),
+     check(index,a,b){
+      if(wave.tested>=maximumCutChecks)return false;
+      wave.tested++;
+      return certifyTransferEngagement(index,a,b,radius,engagementDegrees);
+     },
+     progress:()=>progress?.({message:'Calculando camadas do Adaptativo 2D…',current:i,total:count,gridCells:grid.nx*grid.ny}),
+     emit(row){
+      append('rapid',[...row[0],safeZ]);
+      append('entry',[...row[0],z]);
+      for(let j=1;j<row.length;j++){
+       append('cut',[...row[j],z],{continuousEngagement:true});
+       wave.frontCuts++;
+       wave.frontLength+=length(row[j-1],row[j]);
+      }
+      append('retract',[...row.at(-1),safeZ]);
+      wave.retracts++;
+     }
+    });
    }
    layer={z,...wave,...coverage.areas()};
   }else layer=clearLayer(grid,geometry,params,z,append,layers.at(-1)?.z??topZ);

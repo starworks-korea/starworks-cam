@@ -1,3 +1,4 @@
+import {MODEL_MAX_TRIANGLES} from '../../importers/model-limits.js';
 import {createPlanarIndex,shiftPlanarIndex} from '../../geometry/planar-kernel.js';
 // Closed cavity chains from a horizontal section of the original STL. Vertex
 // identity is exact: nearby endpoints are never welded to close a mesh gap.
@@ -26,7 +27,9 @@ function cavityValidateChains(loops,tick=()=>{},batch=null){
 function cavityModelSize(model){if(!model||!Array.isArray(model.size)||model.size.length!==3||!model.size.every(Number.isFinite)||model.size[0]<=0||model.size[1]<=0||model.size[2]<0)throw Error('Modelo inválido para selecionar cavidade.');return model.size;}
 function cavityTick(state){if(++state.work>cavityDetectionBudget)throw Error('Busca automática da cavidade muito complexa. Informe a altura da silhueta e selecione novamente.');}
 function cavityPrepare(model){
- const size=cavityModelSize(model);if(!Array.isArray(model.triangles)||!model.triangles.length||model.triangles.length>250000)throw Error('STL inválido ou muito grande para selecionar cavidade.');
+ const size=cavityModelSize(model);
+ if(!Array.isArray(model.triangles)||!model.triangles.length||model.triangles.length>MODEL_MAX_TRIANGLES)
+  throw Error('STL inválido ou muito grande para selecionar cavidade.');
  const vertices=[],ids=new Map(),triangles=[],levels=new Set();
  for(const t of model.triangles){if(!Array.isArray(t)||t.length!==9||!t.every(Number.isFinite))throw Error('STL contém coordenadas inválidas.');const indices=[];for(let k=0;k<9;k+=3){const p=t.slice(k,k+3),key=p.join(',');let id=ids.get(key);if(id===undefined){id=vertices.length;ids.set(key,id);vertices.push(p);levels.add(p[2]);}indices.push(id);}const zs=indices.map(i=>vertices[i][2]);triangles.push({id:triangles.length,vertices:indices,minZ:Math.min(...zs),maxZ:Math.max(...zs)});}
  const sorted=[...levels].sort((a,b)=>b-a);return {size,vertices,triangles,levels:sorted,levelIndices:new Map(sorted.map((value,index)=>[value,index]))};
@@ -95,6 +98,36 @@ function cavityOpenSection(loops,seed,size,state){
  // promoting the entire lowered terrace to the global top opening.
  if(!outer.some((a,i)=>{const channel=channels.get(edgeKey(a,outer[(i+1)%outer.length]));return channel&&span[channel.axis]>channel.width+Math.max(width,height,1)*1e-10;}))throw Error('O ponto não pertence a uma cavidade com canal até a borda.');
  return selected;
+}
+// Preview just one section. Only detectCavity, in the selection worker,
+// can accept a seed, search other levels or certify an open channel.
+export function cavitySectionOpenings(model,z){
+ const data=cavityPrepare(model);
+ const state={work:0};
+ const manual=z!==undefined;
+ const height=manual?z:data.levels[0];
+ if(!Number.isFinite(height)||height>0||height< -data.size[2])return [];
+ const exact=cavitySectionPlane(height,data);
+ const planeZ=manual?exact:Math.min(exact,height-Math.max(...data.size,1)*1e-9);
+ const active=data.triangles.filter(t=>t.maxZ>planeZ&&t.minZ<planeZ).sort((a,b)=>b.maxZ-a.maxZ);
+ const loops=cavitySection(data,active,planeZ,state);
+ const rings=loops.map(loop=>({loop,area:Math.abs(cavityLoopArea(loop)),bounds:cavityLoopBounds(loop),depth:0,parent:null}));
+ for(const ring of rings){
+  for(const other of rings){
+   cavityTick(state);
+   if(other.area<=ring.area||!cavityPointInBounds(other.bounds,ring.loop[0]))continue;
+   state.work+=other.loop.length;
+   cavityTick(state);
+   if(!cavityInLoop(other.loop,...ring.loop[0]))continue;
+   ring.depth++;
+   if(!ring.parent||other.area<ring.parent.area)ring.parent=other;
+  }
+ }
+ return rings.filter(r=>r.depth%2).map(ring=>{
+  const {minX,minY,maxX,maxY}=ring.bounds;
+  const islands=rings.filter(other=>other.parent===ring).map(other=>other.loop);
+  return {planeZ,loops:[ring.loop,...islands],bounds:{min:[minX,minY],max:[maxX,maxY]}};
+ });
 }
 export function detectCavity(model,{x,y,z}={},progress=()=>{}){
  const data=cavityPrepare(model),[width,height,depth]=data.size,seed=[x,y],manual=z!==undefined&&z!==null;

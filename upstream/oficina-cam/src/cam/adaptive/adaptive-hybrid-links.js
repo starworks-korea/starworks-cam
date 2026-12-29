@@ -19,7 +19,7 @@ function transferTime(a,b,retract,entry,p,origin,machine,motion){
 // This index contains only complete horizontal rows that have already been
 // emitted at this exact Z. The planner's live stock may already include the
 // whole NEXT row, so it cannot certify the transfer to its start.
-export function createHybridLinks({bounds,radius,z,p,origin,snap,safeModel,linkTiming,retractHeight,linkSegments,stats}){
+export function createHybridLinks({bounds,radius,z,p,origin,snap,safeModel,linkTiming,retractHeight,linkSegments,stats,longLinks}){
  const prior=sweptStock(radius,{stockBounds:bounds},bounds);
  let previous=null;
  // The selection-grid guard adds half the probe interval at the two ends.
@@ -108,6 +108,11 @@ export function createHybridLinks({bounds,radius,z,p,origin,snap,safeModel,linkT
     output=[previous.slice(),...destinations,...row.slice(1)];
     stats.avoidedRetracts++;
     stats.linkSecondsSaved+=budget-path.seconds;
+   }else if(longLinks&&distance(previous,first)>8*radius){
+    // No search through neighboring cells for distant transfers. Check the
+    // straight capsule against completed rows only, before accepting this row.
+    const a=previous.slice(0,2),b=first.slice(0,2);
+    if(linkTiming.cut(a,b)<budget-1e-6&&rectangleProof(prior,a,b,radius)&&modelClear(previous,first))longLinks.add(row);
    }
   }
   for(let i=1;i<row.length;i++){

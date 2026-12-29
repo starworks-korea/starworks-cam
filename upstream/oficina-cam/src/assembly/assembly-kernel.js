@@ -3,6 +3,9 @@ import {camKernel} from '../cam/cam-kernel.js';
 // Keep the immutable model buffers in a runtime-only cache. No model, pose
 // or Wasm pointer from these indexes goes into a project or worker message.
 const disabled=()=>typeof process!=='undefined'&&process.env?.OFICINA_ASSEMBLY_JS==='1';
+// cam-core limits each accelerated footprint or source to 250k rows.
+// Return null for larger STL meshes so callers evaluate every row in JS.
+const kernelMaxCount=250000;
 let kernel,footprints=new WeakMap(),slots=0,triangles=0;
 const meshPool=[],meshBindings=new WeakMap();
 function runtime(){
@@ -27,7 +30,7 @@ function indexed(k,a,b){
   let slot=footprints.get(xy);
   if(slot!==undefined)return slot;
   const n=xy.length/6;
-  if(!Number.isInteger(n)||n<1||n>250000)return null;
+  if(!Number.isInteger(n)||n<1||n>kernelMaxCount)return null;
   slot=slots;
   const ptr=k.assembly_alloc(slot,n);
   if(!ptr)return null;
@@ -59,7 +62,7 @@ export function assemblyKernelSweep(shape,x,y,u,v,gap,rapid){
 // The four most recently used source buffers cover copies and rotations,
 // without reserving a Wasm heap for every part of a large assembly.
 function sourceKernel(rows){
- if(rows.length<128||rows.length>250000||disabled())return null;
+ if(rows.length<128||rows.length>kernelMaxCount||disabled())return null;
  const binding=meshBindings.get(rows);
  const found=binding?.count===rows.length?meshPool.indexOf(binding):-1;
  if(found>=0){

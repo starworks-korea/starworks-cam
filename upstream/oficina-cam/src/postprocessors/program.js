@@ -1,3 +1,4 @@
+import {verifyContourSpindle} from '../cam/2d/profile-entry.js';
 import {customProgramLines} from './custom-program.js';
 import {extraPositioning,positionedNativeLines} from './safe-retract.js';
 import {retractText} from '../i18n/retract-text.js';
@@ -475,6 +476,7 @@ export function assertProgramMotion(program){
  for(const {result} of program.operations){
   assertFlatDrillMotion(result);
   assertVerticalProfileMotion(result);
+  if(result?.wallFinishStamp!==undefined||result?.p?.adaptive2dFinish||result?.adaptive2d?.finish)assertDovetailMotion(result);
  }
  assertPilotSequence(program);
  assertThreeAxisExport(program);
@@ -486,6 +488,7 @@ export function assertProgramMotion(program){
 export function* programGcodeLines(program,options={},ncBatch){
  const post=getPostProcessor(options.postProcessor);
  if(post.custom){yield* customProgramLines([{program,workOffset:options.workOffset??'G54'}],post.profile,{...options,single:false});return;}
+ for(const {result} of program.operations)verifyContourSpindle(result);
  if(extraPositioning(options)){
   if(program.operations.some((entry,i)=>requiresToolChange(program.operations[i-1],entry)))throw Error(retractText('limited',options.uiLanguage??options.language));
   yield* positionedNativeLines(inner=>programGcodeLines(program,inner),program,post,options,program.origin);

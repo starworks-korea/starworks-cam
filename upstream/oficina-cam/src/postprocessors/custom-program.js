@@ -1,6 +1,7 @@
 import {validateProfile,customToolAliases} from './custom-profiles.js';
 import {customMotion,customRotaryEntries,customRotarySample,profileInchWord} from './custom-motion.js';
 import {toolSignature,assertProgramMotion} from './program.js';
+import {verifyContourSpindle} from '../cam/2d/profile-entry.js';
 import {fitMach3Arcs} from '../cam/arc-motion.js';
 import {resolveOrigin,generate,demo} from '../cam/engine.js';
 import {cpsRetractProfile,runCpsLocal,runCpsSandbox} from './cps-profile.js';
@@ -75,6 +76,9 @@ function renderer(p){
    text=text.replace(/\{([a-zA-Z]+)\}/g,(_,k)=>format(p,k,v[k],inverse,key==='index')).trim();
    if(motion){
     if(p.modal&&canOmit&&previous===key&&!inverse)text=text.replace(/^G0?1\s+/i,'');
+    // Only a certified full turn can inherit G2/G3. Always restate IJ, Z and feed.
+    if(p.modal&&arc&&v.fullTurn&&previous===key&&!inverse)
+     text=text.replace(key==='cw'?/^G0?2\s+/i:/^G0?3\s+/i,'');
     previous=key;
    }
    if(!text||/[{}\r\n]/.test(text))problem(key+' · invalid block');
@@ -103,6 +107,7 @@ function entriesFor(jobs,p,options){
   if(!rotary)assertProgramMotion(program);
   for(const [i,e] of program.operations.entries()){
    const r=e.result,q=r?.p,n=e.toolNumber;
+   verifyContourSpindle(r,p.spindle);
    if(!q||!r.paths?.length||e.needsAreaReview||!!r.customRotary!==rotary)problem('recalculate operation');
    if(!Number.isInteger(n)||n<1||n>999)problem('T1 – T999');
    if(!Number.isInteger(q.rpm)||q.rpm<1||q.rpm>1000000||!(q.diameter>0)||!Number.isFinite(q.diameter))problem('rpm / diameter');

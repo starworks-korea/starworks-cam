@@ -1,3 +1,5 @@
+import {validatePocketGroups} from '../../geometry/vector-pockets.js';
+import {contourOpenEnds} from './open-ends.js';
 import {cutterProfile,planarCutRadius} from '../../tools/cutter.js';
 import {squaredBoundaryDistance} from '../boundary-distance.js';
 import {createPocketKernel} from './pocket-kernel.js';
@@ -10,7 +12,7 @@ import {stockMargins} from '../../geometry/stock.js';
 import {buildArea} from './area.js';
 import {checkRoughingSteps,visitAdaptiveFronts} from '../adaptive/adaptive-order.js';
 import {fitMach3Arcs,validatedPathArcs,mach3ArcSamples} from '../arc-motion.js';
-import {createPlanarWallClearance} from './planar-wall-clearance.js';
+import {createPlanarWallClearance,layeredWallHistory} from './planar-wall-clearance.js';
 import {createFaceSideEntry} from '../face-side-entry.js';
 function contourRounded(point,origin){const axes=origin.axes??[[1,0,0],[0,1,0],[0,0,1]],delta=point.map((v,i)=>v-origin.position[i]),work=axes.map(axis=>Number(axis.reduce((sum,v,i)=>sum+v*delta[i],0).toFixed(3)));return origin.position.map((v,i)=>v+work.reduce((sum,n,j)=>sum+n*axes[j][i],0));}
 function contourLinks(paths,p,origin,boundaryAt){
@@ -153,64 +155,6 @@ export function buildOutsideContourArea(model,p){
  if(!rawMask.some(Boolean))throw Error('Não há espaço externo entre a silhueta e o bloco. Aumente as margens X/Y do bloco ou reduza a malha de apoio.');
  return {area:{mode:'silhouette',silhouetteSide:'outside',h,nx,ny,x0,y0,mask:rawMask,rawMask,selected:model.triangles.length},selection};
 }
-// A rectangular floor can end on a stock face without a wall above it.
-// Require a shared, oppositely traversed edge with the descending outside
-// face over the full width. A naked mesh edge or a projected gap is not air.
-function contourOpenEnds(model,p,selected,z,progress){
- if(p.tool!=='flat'||model.dxf||p.rotaryAngle!==undefined||model.assemblyParts)return null;
- const cad=p.areaMode==='cavity'&&p.cadPocket&&p.areaCavities?.length===1?p.areaCavities[0]:null;
- if(!cad&&p.areaMode!=='faces')return null;
- const floor=cad?cad.planeZ:model.triangles[p.areaFaces?.[0]]?.[2],eps=1e-7;
- if(!(floor<0&&z>=floor+p.allowance-1e-9))return null;
- const faces=cad?null:new Set(p.areaFaces);
- if(faces)for(const id of faces)if([2,5,8].some(k=>Math.abs(model.triangles[id][k]-floor)>eps))return null;
- const segments=selected.boundarySegments,min=[Infinity,Infinity],max=[-Infinity,-Infinity];
- if(!segments?.length)return null;
- for(const edge of segments)for(const q of edge)for(let i=0;i<2;i++){
-  min[i]=Math.min(min[i],q[i]);max[i]=Math.max(max[i],q[i]);
- }
- // The other two walls must be internal. Exclude terraces, holes, split
- // selections and oblique edges rather than widening their projection.
- const margins=stockMargins(p),axis=[0,1].find(i=>margins[i]===0&&
-  (Math.abs(min[i])<=eps||Math.abs(max[i]-model.size[i])<=eps)&&min[1-i]>eps&&max[1-i]<model.size[1-i]-eps);
- if(axis===undefined)return null;
- const across=1-axis,lo=min[across],hi=max[across],ends=[];
- for(const [a,b] of segments)if(![0,1].some(i=>[min[i],max[i]].some(v=>Math.abs(a[i]-v)<=eps&&Math.abs(b[i]-v)<=eps)))return null;
- for(const sign of [-1,1]){
-  const edge=sign<0?0:model.size[axis];
-  if(Math.abs((sign<0?min:max)[axis]-edge)>eps)continue;
-  const pairs=new Map();
-  for(let id=0;id<model.triangles.length;id++){
-   const t=model.triangles[id];
-   for(let a=0;a<9;a+=3){
-    const b=(a+3)%9,c=(a+6)%9;
-    if(Math.abs(t[a+axis]-edge)>eps||Math.abs(t[b+axis]-edge)>eps||
-       Math.abs(t[a+2]-floor)>eps||Math.abs(t[b+2]-floor)>eps)continue;
-    const u=t[a+across],v=t[b+across],left=Math.min(u,v),right=Math.max(u,v);
-    if(right<=lo+eps||left>=hi-eps||left===right)continue;
-    // Exact vertex identity, including Z, even when the CAD trim and its
-    // tessellation differ slightly. Never weld the two faces by proximity.
-    const first=u<v?a:b,last=u<v?b:a;
-    const start=t.slice(first,first+3).join(','),end=t.slice(last,last+3).join(','),key=start+'|'+end;
-    const pair=pairs.get(key)??{left,right,start,end,base:0,wall:0,count:0};
-    pair.count++;
-    if((!faces||faces.has(id))&&Math.abs(t[c+2]-floor)<=eps&&sign*(t[c+axis]-edge)<-eps)pair.base=Math.sign(v-u);
-    if(Math.abs(t[c+axis]-edge)<=eps&&t[c+2]<floor-eps)pair.wall=Math.sign(v-u);
-    pairs.set(key,pair);
-   }
-  }
-  let cursor;
-  for(const pair of [...pairs.values()].sort((a,b)=>a.left-b.left)){
-   const joined=cursor?pair.start===cursor.end:Math.abs(pair.left-lo)<=eps;
-   if(pair.count!==2||!pair.base||pair.base!==-pair.wall||!joined){cursor=null;break;}
-   cursor=pair;
-  }
-  if(cursor&&Math.abs(cursor.right-hi)<=eps)ends.push({edge,sign});
-  else progress({message:'Abertura do rasgo não confirmada. O percurso permanece contido nessa borda. Confira o material restante.'});
- }
- return ends.length?{axis,across,lo,hi,ends,length:max[axis]-min[axis]}:null;
-}
-
 // Leave the original pocket mask, seams, leads and arcs intact. Branch from
 // an existing cut and return at feed, never plunge at a new XY position.
 function clearContourEnds(slot,p,z,origin,paths,pathArcs,anchor,boundary,protectedLevel,wallLevel,fixtures){
@@ -422,12 +366,19 @@ export function generateContours2D(model,p,{area,grid,origin,limits,selection,st
 }
 // Reuse the same clearance solver for vector pockets and mesh cavities.
 export function dxfPocketParameters(model,p){
- const {loops}=resolveProfileGeometry(model,{...p,profileOffsetEnabled:false});
- const areaCavities=loops.map(source=>{
-  const loop=source.map(point=>point.map((value,i)=>Math.max(0,Math.min(model.size[i],value))));
+ const groups=p.dxfPocketIslands===undefined?[]:validatePocketGroups(p,model);
+ const ids=groups.length?[...p.dxfProfileIds,...groups.flatMap(group=>group.islands)]:p.dxfProfileIds;
+ const {loops}=resolveProfileGeometry(model,{...p,dxfProfileIds:ids,profileOffsetEnabled:false});
+ const byId=new Map(ids.map((id,i)=>[id,loops[i]]));
+ const holes=new Map(groups.map(group=>[group.id,group.islands]));
+ const clamp=source=>source.map(point=>point.map((value,i)=>Math.max(0,Math.min(model.size[i],value))));
+ const areaCavities=p.dxfProfileIds.map(id=>{
+  const loop=clamp(byId.get(id));
+  const islands=(holes.get(id)??[]).map(child=>clamp(byId.get(child)));
   const min=[Infinity,Infinity],max=[-Infinity,-Infinity];
   for(const point of loop)for(let i=0;i<2;i++){min[i]=Math.min(min[i],point[i]);max[i]=Math.max(max[i],point[i]);}
-  return {loops:[loop.slice(0,-1)],bounds:{min,max},seed:closedProfileSeed(loop),planeZ:0};
+  const seed=closedProfileSeed(loop,islands);
+  return {loops:[loop,...islands].map(wire=>wire.slice(0,-1)),bounds:{min,max},seed,planeZ:0};
  });
  return {...p,areaMode:'cavity',areaCavities};
 }
@@ -558,7 +509,8 @@ function distinctPocketContours(model,p,context,planningParameters,groups){
  const targetZ=oz+pending.reduce((lowest,job)=>Math.min(lowest,job.target),Infinity)/1000;
  const nextZ=job=>oz+Math.max(job.target,job.start-(job.done+1)*job.step)/1000;
  const paths=[],pathArcs=[],pathDirectLinks=[],passIndices=[],residualPathIndices=[],sequence=[],depths=new Map(),cavities=[];
- let first=null,current=null,completed=0,passes=0,offsetPasses=0,wall=null,coverage=null;
+ const walls=layeredWallHistory(model,planningParameters,context);
+ let first=null,current=null,completed=0,passes=0,offsetPasses=0,coverage=null;
  let directLinks=0,directDistance=0,rapidXYBefore=0;
  while(pending.length){
   const position=paths.at(-1)?.at(-1);
@@ -622,7 +574,7 @@ function distinctPocketContours(model,p,context,planningParameters,groups){
    passes=Math.max(passes,info.passes);offsetPasses=Math.max(offsetPasses,info.offsetPasses);
    directLinks+=info.optimization.directLinks;directDistance+=info.optimization.directDistance;
    rapidXYBefore+=info.optimization.rapidXYBefore;
-   if(!wall||info.wallClearance.adjusted||(!wall.active&&info.wallClearance.active))wall=info.wallClearance;
+   walls.include(pass);
    if(!coverage)coverage={...info.coverage};
    else for(const key of ['cells','checkedCells','residualPaths','remainingCells'])coverage[key]+=info.coverage[key];
    job.loops+=pass.paths.length;job.done++;completed+=weight;job.z=z;
@@ -639,8 +591,9 @@ function distinctPocketContours(model,p,context,planningParameters,groups){
  const zs=[...depths.keys()].sort((a,b)=>b-a),layers=zs.map(z=>({z,paths:depths.get(z)}));
  const optimization={orderedContours:paths.length,arcs:pathArcs.reduce((n,row)=>n+row.length,0),rapidXYBefore,
   rapidXYAfter:Math.max(0,contourTravel(paths)-directDistance),directLinks,directDistance};
- return {...first,p,area:context.area,paths,pathArcs,pathDirectLinks,contours:{...first.contours,z:zs.at(-1),zs,layers,
-  targetZ,cavities,sequence,loops:paths.length,passes,offsetPasses,passIndices,residualPathIndices,wallClearance:wall,coverage,optimization}};
+ return {...first,p,area:context.area,paths,pathArcs,pathDirectLinks,restStock:walls.stock(),
+  contours:{...first.contours,z:zs.at(-1),zs,layers,targetZ,cavities,sequence,loops:paths.length,
+   passes,offsetPasses,passIndices,residualPathIndices,wallClearance:walls.summary(),coverage,optimization}};
 }
 
 export function generateLayeredContours2D(model,p,context,planningParameters=p){
@@ -655,7 +608,8 @@ export function generateLayeredContours2D(model,p,context,planningParameters=p){
   return distinctPocketContours(model,p,context,planningParameters,null);
  const {start,target,step,count}=contourDepthPlan(model,p,limits,oz);
  const layers=[],paths=[],pathArcs=[],pathDirectLinks=[],passIndices=[],residualPathIndices=[],previousOperations=[...(context.previousOperations??[])];
- let first=null,last=null,wallAdjusted=false;
+ const walls=layeredWallHistory(model,planningParameters,context);
+ let first=null,last=null;
  for(let index=1;index<=count;index++){
   const z=oz+Math.max(target,start-index*step)/1000;
   const onContourProgress=part=>progress({message:'Desbaste 2D: camada '+index+'/'+count+'…',fraction:(index-1+part)/count});
@@ -673,12 +627,15 @@ export function generateLayeredContours2D(model,p,context,planningParameters=p){
   for(const passIndex of pass.contours.passIndices)passIndices.push(passIndex);
   for(const residualIndex of pass.contours.residualPathIndices)residualPathIndices.push(residualIndex+offset);
   layers.push({z,paths:pass.paths.length});
-  first??=pass;last=pass;wallAdjusted||=pass.contours.wallClearance.adjusted;
+  first??=pass;
+  last=pass;
+  walls.include(pass);
   if(index<count)previousOperations.push({name:'Camada '+index,result:contourHistory(pass,p,model,context)});
  }
  if(!first)throw Error('A fresa não cabe na área nas alturas programadas.');
- const wall={...last.contours.wallClearance,adjusted:wallAdjusted};
- return {...first,p,paths,pathArcs,pathDirectLinks,contours:{...last.contours,zs:layers.map(layer=>layer.z),layers,targetZ:oz+target/1000,loops:paths.length,passIndices,residualPathIndices,wallClearance:wall}};
+ return {...first,p,paths,pathArcs,pathDirectLinks,restStock:walls.stock(),
+  contours:{...last.contours,zs:layers.map(layer=>layer.z),layers,targetZ:oz+target/1000,
+   loops:paths.length,passIndices,residualPathIndices,wallClearance:walls.summary()}};
 }
 export function demoContours2D(){
  // Reuse the exact first vertex at closure; sin(2*pi) otherwise leaves a

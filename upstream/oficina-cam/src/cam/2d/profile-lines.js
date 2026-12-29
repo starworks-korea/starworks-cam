@@ -1,4 +1,5 @@
 import {cutterProfile,isLateralForm,isUndercutTool,planarCutRadius} from '../../tools/cutter.js';
+import {profileRapidHeight} from './profile-entry.js';
 import {stockMargins} from '../../geometry/stock.js';
 
 // Straight, independent open passes in setup XY. Never join ends by proximity.
@@ -144,7 +145,8 @@ export function roundoverLinePasses(chains,p,origin,levels){
    const cut=xy.map(point=>[...point,z]);
    if(!closed)for(let j=xy.length-2;j>=0;j--)cut.push([...xy[j],z]);
    paths.push(ramp,cut);pathRampEnds.push(ramp.length-1,0);pathFeeds.push(p.plunge,p.feed);
-   pathContinuations.push(start!==entry,true);pathEntryHeights.push(entry,p.safe);
+   pathContinuations.push(start!==entry,true);
+   pathEntryHeights.push(p.operation==='profile2d'&&start===entry?profileRapidHeight(p,oz,start):entry,p.safe);
    start=z;
   }
  }
@@ -164,7 +166,9 @@ export function flatLinePasses(channels,p,origin,limits){
   const shift=lineDisplacement(p.profileLines[i],p,limits.bottom);
   const A=a.map((v,k)=>v+shift[k]),B=b.map((v,k)=>v+shift[k]);
   const length=Math.hypot(A[0]-B[0],A[1]-B[1]);
-  let start=ceil(p.top+.002);
+  const entry=ceil(p.top+.002);
+  const rapid=p.operation==='profile2d'?profileRapidHeight(p,oz,entry):entry;
+  let start=entry;
   for(const z of levels){
    const d=(start-z)/slope;
    if(d>length+1e-8)throw Error('A rampa não cabe na linha selecionada. Aumente o ângulo ou reduza o passo vertical.');
@@ -173,7 +177,9 @@ export function flatLinePasses(channels,p,origin,limits){
    if(length-d>.0001)row.push([...B,z]);
    row.push([...A,z]);
    paths.push(row.slice(0,2),row.slice(1));pathRampEnds.push(1,0);pathFeeds.push(p.plunge,p.feed);
-   pathContinuations.push(false,true);pathEntryHeights.push(ceil(p.top+.002),p.safe);start=z;
+   pathContinuations.push(false,true);
+   pathEntryHeights.push(rapid,p.safe);
+   start=z;
   }
  }
  return {paths,pathRampEnds,pathEntryHeights,pathFeeds,pathContinuations,levels};

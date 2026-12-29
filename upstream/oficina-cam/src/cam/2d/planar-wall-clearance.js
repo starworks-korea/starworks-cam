@@ -40,6 +40,43 @@ function planarWallOracle(rectangles,batch){
  return {query(x,y){let best=Infinity,nearest=null;const stack=root?[root]:[];while(stack.length){const node=stack.pop();if(planarWallPointDistance(node,x,y).squared>=best)continue;if(node.rectangles){for(const box of node.rectangles){budget();const value=planarWallPointDistance(box,x,y);if(value.squared<best){best=value.squared;nearest=value.nearest;if(!best)return {distance:0,nearest};}}}else{stack.push(node.left,node.right);}}return {distance:Math.sqrt(best),nearest};},segmentClearance(a,b){let best=Infinity;const bounds={minX:Math.min(a[0],b[0]),maxX:Math.max(a[0],b[0]),minY:Math.min(a[1],b[1]),maxY:Math.max(a[1],b[1])},stack=root?[root]:[];while(stack.length){const node=stack.pop();if(planarWallBoxDistance(node,bounds)>=best)continue;if(node.rectangles){for(const box of node.rectangles){if(planarWallBoxDistance(box,bounds)>=best)continue;budget();best=Math.min(best,planarWallSegmentDistance(box,a,b));if(!best)return 0;}}else stack.push(node.left,node.right);}return Math.sqrt(best);}};
 }
 
+function planarWallSources(entries){
+ return {
+  source:entries.length?'previous-operations':'initial-stock',
+  sourceOperations:entries.length,
+  sourceOperationIds:entries.map(entry=>entry.id??null),
+  sourceNames:entries.map(entry=>String(entry.name??''))
+ };
+}
+
+// Each layer checks the stock left by its own pocket history. Playback starts
+// BEFORE the first layer, so only the original tree prefix may seed it.
+export function layeredWallHistory(model,p,{previousOperations=[],progress}){
+ let wall=null,restStock;
+ function include(pass){
+  const layer=pass.contours.wallClearance;
+  if(!wall)wall={...layer,...planarWallSources(previousOperations),levels:[]};
+  if(layer.resolution==null)return;
+  if(!restStock&&previousOperations.length){
+   // A shallow first pass may never have needed a grid. Never reuse a
+   // deeper pass's heights: they already contain some of the current cuts.
+   const {x0,y0,h,nx,ny}=pass.restStock;
+   const layout={x0,y0,h,nx,ny};
+   if(layer.sourceOperations===previousOperations.length)restStock=pass.restStock;
+   else restStock={...layout,heights:createRestStock(model,p,previousOperations,layout,progress).heights};
+  }
+  wall.resolution=layer.resolution;
+  wall.active ||= layer.active;
+  wall.adjusted ||= layer.adjusted;
+  wall.levels.push(...layer.levels);
+  // Repeated Z levels can protect the same cells. Report the largest
+  // exclusion at a single level instead of adding overlapping areas.
+  wall.blockedCells=Math.max(wall.blockedCells,layer.blockedCells);
+  wall.protectedAreaMm2=Math.max(wall.protectedAreaMm2,layer.protectedAreaMm2);
+ }
+ return {include,summary:()=>wall,stock:()=>restStock};
+}
+
 // This protects the NON-CUTTING portion of a flat tool. Material within the
 // flute's axial span may still be cut by the finishing pass; a short flute is
 // not allowed to borrow clearance from a nominal STL wall or an allowance.
@@ -51,7 +88,9 @@ export function createPlanarWallClearance(model,p,{previousOperations=[],progres
  const suppliedShank=Number.isFinite(p.shankDiameter)&&p.shankDiameter>0,shankDiameter=suppliedShank?p.shankDiameter:p.diameter;
  const components=[{kind:'shank',radius:shankDiameter/2,start:p.flute}],holder=Number.isFinite(p.holderDiameter)&&p.holderDiameter>0&&Number.isFinite(p.holderLength)&&p.holderLength>0;
  if(holder)components.push({kind:'holder',radius:p.holderDiameter/2,start:reach});
- const metadata={active:false,adjusted:false,source:previousOperations.length?'previous-operations':'initial-stock',sourceOperations:previousOperations.length,sourceOperationIds:previousOperations.map(entry=>entry.id??null),sourceNames:previousOperations.map(entry=>String(entry.name??'')),resolution:null,fluteLength:p.flute,shankDiameter,assumedShankDiameter:!suppliedShank,holderIncluded:holder,blockedCells:0,protectedAreaMm2:0,areaEstimate:true,levels:[],clearanceMm:.003};
+ const metadata={active:false,adjusted:false,...planarWallSources(previousOperations),resolution:null,fluteLength:p.flute,
+  shankDiameter,assumedShankDiameter:!suppliedShank,holderIncluded:holder,blockedCells:0,protectedAreaMm2:0,
+  areaEstimate:true,levels:[],clearanceMm:.003};
  let stock=null;const cache=new Map(),batch={};
  function ensureStock(){
   if(stock)return stock;

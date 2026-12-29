@@ -19,7 +19,7 @@ function helixSpecOk(a){
   a.radius>=.001&&a.radius<=1e6&&a.sweep>0&&typeof a.clockwise==='boolean'&&a.tolerance>=.001;
 }
 function helixPointOk(point){return Array.isArray(point)&&point.length===3&&point.every(Number.isFinite);}
-function helixDivisions(a){
+export function helixDivisions(a){
  // The chord between two equally timed samples differs by at most
  // R*theta²/8 from the exact XY path. Z is affine. Reserve a separate
  // Euclidean budget for XYZ rounded to the controller's 0.001 mm grid.

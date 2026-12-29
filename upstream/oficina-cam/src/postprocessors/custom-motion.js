@@ -162,10 +162,23 @@ function arcPieces(arc,profile){
 // A STEP circle is certified by the CAM as four quadrants. It may be
 // represented as a single IJK turn only if every quadrant survived, no
 // exact stop or feed transition is crossed and the endpoint closes exactly.
-function combineQuarterArcs(arcs){
+function combineQuarterArcs(arcs,contour=false){
  const combined=[];
  for(let i=0;i<arcs.length;i++){
   const start=arcs[i],pieces=arcs.slice(i,i+4);
+  // A continuous Contour row has one feed. Join only two certified halves
+  // whose rounded midpoint lies on the identical constant-pitch helix.
+  const next=pieces[1];
+  if(contour&&start.kind==='helix'&&next?.kind==='helix'&&start.end===next.start&&
+    start.clockwise===next.clockwise&&start.center.every((v,k)=>v===next.center[k])&&
+    Math.abs(start.sweep-Math.PI)<1e-10&&Math.abs(next.sweep-Math.PI)<1e-10&&
+    start.startPoint.slice(0,2).every((v,k)=>v===next.endPoint[k])&&
+    Math.abs(start.startPoint[2]+next.endPoint[2]-2*start.endPoint[2])<1e-10){
+   combined.push({...start,end:next.end,endPoint:next.endPoint,sweep:Math.PI*2,
+    tolerance:Math.min(start.tolerance,next.tolerance),maxDeviation:Math.max(start.maxDeviation,next.maxDeviation)});
+   i++;
+   continue;
+  }
   if(pieces.length===4&&pieces.every((arc,j)=>arc.kind==='step-circle'&&arc.clockwise===start.clockwise&&
     arc.center.every((v,k)=>v===start.center[k])&&Math.abs(arc.radius-start.radius)<1e-9&&
     (!j||arc.start===pieces[j-1].end)&&Math.abs(arc.sweep-Math.PI/2)<1e-9)&&
@@ -176,6 +189,18 @@ function combineQuarterArcs(arcs){
   }else combined.push(start);
  }
  return combined;
+}
+
+function supportsFullTurns(result,profile){
+ return profile.fullCircles&&profile.arcs&&profile.xy&&profile.maxSweep===360&&profile.arcMode!=='radius'&&
+  result.p.pathControl!=='exact'&&profile.continuous;
+}
+
+// Check the same sweep, decimal precision and dialect as the event writer.
+// Unsupported halves keep the CAM's separately validated linear samples.
+export function contourSimulationArcs(arcs,result,profile){
+ const planned=supportsFullTurns(result,profile)?combineQuarterArcs(arcs,true):arcs;
+ return planned.filter(arc=>arc.kind!=='helix'||arcPieces(arc,profile)!==null);
 }
 
 function eventWriter(result,origin,profile){
@@ -189,8 +214,7 @@ function eventWriter(result,origin,profile){
   last=next;pending.push(event);
  }
  return {
-  planArcs:profile.fullCircles&&profile.arcs&&profile.xy&&profile.maxSweep===360&&profile.arcMode!=='radius'&&
-    result.p.pathControl!=='exact'&&profile.continuous?combineQuarterArcs:null,
+  planArcs:supportsFullTurns(result,profile)?arcs=>combineQuarterArcs(arcs,result.p.operation==='profile2d'):null,
   rapidZ(z,approach){move({type:approach?'rapid':'retract',z:round(z-oz)});},
   rapidXY(point){const [x,y]=grid(toWork(point,origin));move({type:'rapid',x,y});},
   plunge(z,feed){move({type:'linear',z:round(z-oz),feed:checkedFeed(feed)});},
@@ -210,7 +234,10 @@ function eventWriter(result,origin,profile){
    if(arc.startPoint.some((n,i)=>n!==last[i]))arcError();
    const feed=checkedFeed(v),pieces=arcPieces(arc,profile);
    if(pieces){
-    for(const piece of pieces)yield {...piece,feed};
+    for(const piece of pieces){
+     const turn=result.p.operation==='profile2d'&&piece.helical&&pieces.length===1&&arc.sweep===2*Math.PI;
+     yield {...piece,feed,...(turn?{fullTurn:true}:{})};
+    }
     last=arc.endPoint;return;
    }
    if(!profile.linearize||arc.kind==='helix')arcError();

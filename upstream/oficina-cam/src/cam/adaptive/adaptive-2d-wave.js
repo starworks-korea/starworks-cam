@@ -3,7 +3,7 @@ const bearingStep=2*Math.PI/bearings;
 const turnOrder=[0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6,8,-8,10,-10,12,-12,16];
 const unit=Array.from({length:bearings},(_,i)=>[Math.cos(i*bearingStep),Math.sin(i*bearingStep)]);
 const xyLength=(a,b)=>Math.hypot(b[0]-a[0],b[1]-a[1]);
-const maximumCutChecks=1200000;
+export const maximumCutChecks=1200000;
 
 // Only connect points with a full tool sweep that has already been cleared.
 // Reversing one of these edges changes neither the swept volume nor the load.

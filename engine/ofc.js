@@ -7,7 +7,7 @@ import { motionPlan } from '../upstream/oficina-cam/src/simulation/simulation.js
 const KO = [
   [/não deixam profundidade/, '깊이가 너무 얕습니다.'],
   [/entrada em hélice|entrada helicoidal/, '공구가 나선으로 내려갈 자리가 없습니다. 더 가는 공구를 고르거나 정삭 여유를 줄여 주십시오.'],
-  [/excede o limite de cálculo|excede.*limite geométrico|muito complex/, '포켓이 공구에 비해 너무 커서 계산 한도를 넘었습니다. 더 굵은 공구를 고르거나 옆 간격을 넓혀 주십시오.'],
+  [/(excede|atingiu) o limite de cálculo|excede.*limite geométrico|muito complex/, '포켓이 공구에 비해 너무 커서 계산 한도를 넘었습니다. 더 굵은 공구를 고르거나 옆 간격을 넓혀 주십시오.'],
   [/carga radial entre/, '옆 간격은 공구 지름의 1.1 %에서 50 % 사이로 넣어 주십시오.'],
   [/não limpou|não conseguiu cobrir|incompleto|não encontrou um percurso/, '이 모양에서는 부하를 지키는 길을 찾지 못했습니다. 더 가는 공구나 일반 포켓을 써 주십시오.'],
   [/se cruzam, se tocam/, '선이 서로 겹치거나 닿아 있습니다. 도면을 확인해 주십시오.'],

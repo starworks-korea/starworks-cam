@@ -6,7 +6,7 @@ import {drawingContourLines} from './profile-lines.js';
 import {chainSelectedEdges} from './edge-chains.js';
 import {leadFingerprint} from '../leads/options.js';
 
-const ambiguous='Não foi possível identificar o lado livre da aresta. Desative a detecção automática e confira o lado de corte.';
+const ambiguous='Não foi possível identificar o lado livre da aresta. Escolha o lado de corte da aresta destacada.';
 const invalid='Selecione arestas válidas para o Chanfro 2D.';
 const rimError='Não foi possível confirmar a borda horizontal na altura superior. Confira a altura ou selecione outra aresta.';
 const collision='Sem folga para chanfrar. Confira o lado, a ponta da fresa, o fundo e as bordas vizinhas.';
@@ -17,6 +17,9 @@ const heightError='Escolha arestas horizontais válidas no mesmo nível do limit
 const issue=(message,ids)=>Object.assign(Error(message),{chamferIds:[...new Set(ids.filter(id=>typeof id==='string'))]});
 const pointOK=(q,size)=>Array.isArray(q)&&q.length===size&&q.every(Number.isFinite);
 const xyDistance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const cadTolerance=.0511; // STEP import 0.05 mm + profile chord tolerance 0.001 mm.
+// A verified planar boundary is valid only for this selection, mesh and height.
+const rimQueries=new WeakMap();
 
 export function chamferCADId(profile){
  return 'cad-'+JSON.stringify([profile.matchKey,profile.z,profile.circle?.radius]);
@@ -135,11 +138,12 @@ function verifyRims(model,p,top,edges,report){
  // Edges of other facets have no reliable orientation in XY.
  const planar=spatialQuery(flat);
  const all=sideEdges.length&&edges.some(edge=>!p.chamferAutoSide||edge.side)?spatialQuery(flat.concat(sideEdges)):planar;
- const eps=cad ? .0511 : .0001; // STEP import 0.05 mm + profile chord tolerance 0.001 mm.
+ const eps=cad?cadTolerance:.0001;
  for(const edge of edges){
   if(edge.error)continue;
   try{verify(edge);}catch(error){report(error,[edge.id]);}
  }
+ return planar;
  function verify(edge){
   const automatic=p.chamferAutoSide&&!edge.side,visit=automatic?planar:all;
   const {points}=edge;
@@ -204,7 +208,7 @@ function contourSide(edge,left){
 function prepareChains(model,p,top,raw,preview){
  if(!Array.isArray(raw)||!raw.length)throw Error(invalid);
  const items=raw.map(({side,error,...edge})=>edge),byId=new Map(),chosen=new Set();
- let failure;
+ let failure,planar;
  function report(error,ids){
   const affected=error.chamferIds??ids??items.map(e=>e.id);
   error.chamferIds=affected;
@@ -235,8 +239,8 @@ function prepareChains(model,p,top,raw,preview){
  if(model.dxf){
   const missing=items.filter(e=>!e.side).map(e=>e.id);
   if(p.chamferAutoSide&&missing.length)report(Error(ambiguous),missing);
- }else if(p.areaMode!=='model-lines'||p.chamferAutoSide||chosen.size){
-  try{verifyRims(model,p,top,items,report);}catch(error){report(error);}
+ }else if(p.areaMode!=='model-lines'||p.chamferAutoSide||chosen.size||items.some(e=>e.id.startsWith('step-'))){
+  try{planar=verifyRims(model,p,top,items,report);}catch(error){report(error);}
  }
  let edges=items,defaults;
  if(p.chamferAutoChain){
@@ -258,6 +262,8 @@ function prepareChains(model,p,top,raw,preview){
   }
  }
  for(const edge of edges){
+  if(planar&&!edge.circle&&(edge.id.startsWith('step-')||edge.id.startsWith('cad-')))
+   rimQueries.set(edge,{triangles:model.triangles,top,planar});
   // A loop assembled from open picks inherits the global line side only if
   // no individual choice was made. Never replace a resolved or explicit side.
   if(!p.chamferAutoSide&&!edge.side&&edge.closed&&edge.members?.length>1){
@@ -412,10 +418,36 @@ function separated(a,b,poly,radii){
  return false;
 }
 
-function materialSide(edge,p){
+// At an open STEP pick the cone also touches the tangent continuation of
+// the rim. Use its exposed mesh spans only to classify local material. They
+// never enter the toolpath or change the clearance required at the tip.
+function tangentSupport(edge,sign,radius){
+ const points=edge.points,visit=rimQueries.get(edge)?.planar;
+ if(!visit)return points;
+ function extend(a,b,direction){
+  const extra=[],dx=b[0]-a[0],dy=b[1]-a[1];
+  let length=0;
+  while(length<radius){
+   let next,count=0;
+   visit(b,b,1e-7,segment=>{
+    const [u,v]=sign===direction?segment:[segment[1],segment[0]];
+    if(xyDistance(b,u)>1e-7)return;
+    count++;
+    if((v[0]-u[0])*dx+(v[1]-u[1])*dy>.97*xyDistance(u,v)*Math.hypot(dx,dy))next=v;
+   });
+   if(count!==1||!next||xyDistance(b,next)<.001)break;
+   length+=xyDistance(b,next);
+   extra.push(next);b=next;
+  }
+  return extra;
+ }
+ return [...extend(points[1],points[0],-1).reverse(),...points,...extend(points.at(-2),points.at(-1),1)];
+}
+
+function materialSide(edge,p,radius){
  if(!edge.closed){
   const sign=(edge.side??p.profileLineSide)==='left'?-1:1;
-  const points=edge.points;
+  const points=tangentSupport(edge,sign,radius);
   if(points.length===2){
    const [a,b]=points;
    return q=>sign*((b[0]-a[0])*(q[1]-a[1])-(b[1]-a[1])*(q[0]-a[0]))/xyDistance(a,b);
@@ -464,11 +496,94 @@ function onOriginalCADRim(a,b,poly,source,edge,p,d,top){
  return separated(center,center,poly,poly.map(q=>Math.max(.001,boundary(q)-.05)));
 }
 
+// The STEP wire samples an inside corner more finely than the display mesh.
+// A mesh chord may project into the opening, but only the selected CAD spans
+// between its two actual endpoints can replace it for the clearance check.
+function cadCornerCheck(edge,p,top,d){
+ const {points,closed}=edge,side=edge.side??(closed?p.silhouetteSide:p.profileLineSide);
+ const left=closed?contourSide(edge,true)===side:side==='left';
+ const visit=rimQueries.get(edge).planar;
+ const spans=spatialQuery(points.slice(1).map((b,i)=>left?[b,points[i]]:[points[i],b]));
+ const cache=new WeakMap();
+ function match(u,v,w){
+  const length=xyDistance(u,v);
+  if(length<.001)return;
+  const dx=(v[0]-u[0])/length,dy=(v[1]-u[1])/length;
+  const along=q=>(q[0]-u[0])*dx+(q[1]-u[1])*dy;
+  const gap=q=>(q[1]-u[1])*dx-(q[0]-u[0])*dy;
+  // Only the top face behind this chord, or a strictly vertical wall.
+  if(gap(w)<-1e-8)return;
+  let exposed=false;
+  const previousVertices=[],nextVertices=[];
+  visit(u,u,1e-7,([a,b])=>{
+   if(xyDistance(a,u)<1e-7&&xyDistance(b,v)<1e-7)exposed=true;
+   if(xyDistance(b,u)<1e-7)previousVertices.push(a);
+  });
+  if(!exposed)return;
+  visit(v,v,1e-7,([a,b])=>{
+   if(xyDistance(a,v)<1e-7)nextVertices.push(b);
+  });
+  if(previousVertices.length!==1||nextVertices.length!==1)return;
+  const intervals=[];
+  spans(u,v,cadTolerance,([a,b])=>{
+   const start=along(a),end=along(b);
+   if(end<=0||start>=length||end-start<.98*xyDistance(a,b))return;
+   const slope=(gap(b)-gap(a))/(end-start);
+   const lo=Math.max(0,start),hi=Math.min(length,end);
+   const first=gap(a)+(lo-start)*slope,last=gap(a)+(hi-start)*slope;
+   if(Math.min(first,last)<-.00101||Math.max(first,last)>cadTolerance)return;
+   intervals.push({lo,hi,first,last,a,b});
+  });
+  let covered=0,previous;
+  for(const {lo,hi,first,a,b} of intervals.sort((a,b)=>a.lo-b.lo)){
+   if(Math.abs(lo-covered)>1e-7||(previous?xyDistance(previous,a)>1e-7:Math.abs(first)>.00101))return;
+   covered=hi;previous=b;
+  }
+  if(Math.abs(length-covered)>1e-7||Math.abs(intervals.at(-1).last)>.00101)return;
+  // A displaced vertex on a straight CAD wall can also cover the entire
+  // projection. Require independent evidence of curvature from an adjacent
+  // exposed mesh chord. Its third vertex fixes the circumcenter in the local
+  // frame of UV. All selected samples must lie on that same circular arc.
+  function circular(w){
+   const x=along(w),y=gap(w);
+   if(y>=-.0001||x>=0&&x<=length)return false;
+   const h=(x*(x-length)+y*y)/(2*y),radius=Math.hypot(length/2,h);
+   if(radius+h>cadTolerance||radius+h<.001)return false;
+   const radial=q=>Math.hypot(along(q)-length/2,gap(q)-h);
+   return intervals.every(({a,b})=>Math.abs(radial(a)-radius)<.0001&&Math.abs(radial(b)-radius)<.0001&&
+    radius-radial([(a[0]+b[0])/2,(a[1]+b[1])/2])<=.00101);
+  }
+  if(!circular(previousVertices[0])&&!circular(nextVertices[0]))return;
+  return (a,b)=>gap(a)<0&&gap(b)<0&&intervals.every(({a:u,b:v})=>separated(a,b,[u,v],[d.offset-.002,d.offset-.002]));
+ }
+ function facetCheck(facet){
+  const cap=facet.every(q=>Math.abs(q[2]-top)<.0001);
+  if(!cap&&!facet.some(q=>Math.abs(q[2]-top)<.0001))return;
+  for(let i=0;i<3;i++){
+   const u=facet[i],v=facet[(i+1)%3],w=facet[(i+2)%3];
+   if(!cap&&xyDistance(u,w)>1e-8&&xyDistance(v,w)>1e-8)continue;
+   const check=match(u,v,w)??match(v,u,w);
+   if(check)return check;
+  }
+ }
+ return (a,b,facet)=>{
+  if(!cache.has(facet))cache.set(facet,facetCheck(facet));
+  return cache.get(facet)?.(a,b);
+ };
+}
+
 export function chamferStockCheck(model,p,top,edges,d){
  if(!model.triangles?.length)return null; // Vector drawings have no material surface.
  if(d.offset<.003)throw Error(collision);
  const bottom=d.levels.at(-1)-.001,skin=[];
- const source=p.areaMode==='cad-profile'&&edges.some(edge=>edge.circle&&(edge.side??p.silhouetteSide)==='inside')?new WeakMap():null;
+ const corners=new Map();
+ for(const edge of edges){
+  const rim=rimQueries.get(edge);
+  if(!rim)continue;
+  if(rim.triangles!==model.triangles||rim.top!==top)throw issue(rimError,[edge.id]);
+  if(p.chamferMode==='sharp'&&edge.points.length>2)corners.set(edge,cadCornerCheck(edge,p,top,d));
+ }
+ const source=corners.size||p.areaMode==='cad-profile'&&edges.some(edge=>edge.circle&&(edge.side??p.silhouetteSide)==='inside')?new WeakMap():null;
  for(const t of model.triangles){
   if(Math.max(t[2],t[5],t[8])<bottom||Math.min(t[2],t[5],t[8])>top+.001)continue;
   const facet=[t.slice(0,3),t.slice(3,6),t.slice(6,9)];
@@ -479,7 +594,7 @@ export function chamferStockCheck(model,p,top,edges,d){
  return (a,b,r,tipZ,edge)=>{
   const blocked=()=>issue(collision,edge.members?.map(m=>m.id)??[edge.id]);
   if(!Number.isFinite(tipZ)||tipZ<bottom)throw blocked();
-  if(!sides.has(edge))sides.set(edge,materialSide(edge,p));
+  if(!sides.has(edge))sides.set(edge,materialSide(edge,p,r));
   const signed=sides.get(edge);
   query(a,b,r+.003,poly=>{
    const radii=poly.map(q=>Math.max(d.tipRadius,r+(q[2]-top)*d.slope));
@@ -488,12 +603,12 @@ export function chamferStockCheck(model,p,top,edges,d){
    // side of a slot, or a floor crossing the axis must clear the whole tool.
    if(source&&onOriginalCADRim(a,b,poly,source.get(poly),edge,p,d,top))return;
    const intended=p.chamferMode==='existing'||poly.every(q=>signed(q)>=-.00101);
-   if(!intended)throw blocked();
    // A sharp rim allows the specified radial cut, never an incursion at
    // the tip or behind the intended wall. On an existing bevel, check
    // the actual cone instead. Account for NC rounding and chord accuracy.
    const required=p.chamferMode==='existing'?radii:poly.map(()=>d.offset);
-   if(separated(a,b,poly,required.map(v=>Math.max(0,v-.002))))return;
+   if(intended&&separated(a,b,poly,required.map(v=>Math.max(0,v-.002))))return;
+   if(corners.get(edge)?.(a,b,source.get(poly)))return;
    throw blocked();
   });
  };

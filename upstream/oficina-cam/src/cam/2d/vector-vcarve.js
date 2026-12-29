@@ -45,14 +45,16 @@ function checkRings(rings,groups){
  }
 }
 export const VCARVE_EDGE_LIMIT=5000;
-export function vcarveTopology(drawing){
- if(cache.has(drawing))return cache.get(drawing);
+const profileCache=new WeakMap();
+export function vcarveTopology(drawing,{profiles=false}={}){
+ const topology=profiles?profileCache:cache;
+ if(topology.has(drawing))return topology.get(drawing);
  const rings=[],groups=[];let total=0;
  for(const path of dxfPaths(drawing)){
-  if(path.kind!=='closed'||path.rule==='none')continue;
+  if(path.kind!=='closed'||!profiles&&path.rule==='none')continue;
   const points=path.chains[0],sides=points.slice(1).map((p,i)=>edge(points[i],p));
   total+=sides.length;
-  if(total>VCARVE_EDGE_LIMIT)throw Error(complex);
+  if(total>VCARVE_EDGE_LIMIT)throw Error(profiles?'Simplifique o desenho para identificar as ilhas com segurança.':complex);
   const area=sides.reduce((sum,e)=>sum+e.a[0]*e.b[1]-e.b[0]*e.a[1],0)/2;
   const ring={id:path.id,group:path.group,rule:path.rule,circle:path.circle??path.drillCircle,points,area,parent:null,level:0,invalid:Math.abs(area)<eps,curved:path.approximated||path.segmentIds.some(id=>drawing.segments[id].c)};
   rings.push(ring);groups.push(sides);
@@ -67,7 +69,7 @@ export function vcarveTopology(drawing){
   r.ancestors=parents.map(p=>p.id);r.parent=r.ancestors[0]??null;r.level=parents.length;
  }
  let boundaries=rings;
- if(drawing.vectorPaths){
+ if(drawing.vectorPaths&&!profiles){
   const byId=new Map(rings.map(r=>[r.id,r]));
   function painted(contours){
    const winding=new Map();
@@ -81,7 +83,8 @@ export function vcarveTopology(drawing){
   const active=new Set(boundaries.map(r=>r.id));
   for(const r of boundaries){r.ancestors=r.ancestors.filter(id=>active.has(id));r.parent=r.ancestors[0]??null;r.level=r.ancestors.length;}
  }
- cache.set(drawing,boundaries);return boundaries;
+ topology.set(drawing,boundaries);
+ return boundaries;
 }
 export function vcarveRegions(drawing,ids){
  const rings=vcarveTopology(drawing);

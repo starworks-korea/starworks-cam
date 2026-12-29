@@ -349,8 +349,18 @@ fn circle3(a: P2, b: P2, c: P2) -> Option<(P2, f64)> {
     Some(([a[0] + o[0], a[1] + o[1]], o[0].hypot(o[1])))
 }
 
-/// 잘게 나뉜 점 줄을 tol 안에서 원호와 긴 선으로 되돌림
+/// 잘게 나뉜 점 줄을 tol 안에서 원호와 긴 선으로 되돌림. 도면용: 성기게 나눈 원도 원으로 본다
 pub fn fit_arcs(p: &[P2], tol: f64) -> Vec<Seg> {
+    fit(p, tol, |r| tol.max(0.02 * r).min(0.5))
+}
+
+/// 공구 경로용. 점 사이의 곧은 길에서도 bow 넘게 벗어나지 않는다. 벗어나면 긴 직선이 벽 쪽으로 부푼다
+pub fn fit_path(p: &[P2], tol: f64, bow: f64) -> Vec<Seg> {
+    fit(p, tol, |r| (0.02 * r).min(bow).max(tol))
+}
+
+/// bow = 반지름 r 인 원호가 두 점 사이 직선에서 벗어나도 되는 양
+fn fit(p: &[P2], tol: f64, bow: impl Fn(f64) -> f64) -> Vec<Seg> {
     let mut out = Vec::new();
     let n = p.len();
     let mut i = 0;
@@ -366,7 +376,7 @@ pub fn fit_arcs(p: &[P2], tol: f64) -> Vec<Seg> {
             let mut d = ang(p[k + 1]) - ang(p[k]);
             if d > PI { d -= 2.0 * PI }
             if d < -PI { d += 2.0 * PI }
-            if (k > i && d * sw < 0.0) || (dist(p[k + 1], c) - r).abs() > tol || r * (1.0 - (d / 2.0).cos()) > tol.max(0.02 * r).min(0.5) {
+            if (k > i && d * sw < 0.0) || (dist(p[k + 1], c) - r).abs() > tol || r * (1.0 - (d / 2.0).cos()) > bow(r) {
                 return None;
             }
             sw += d;
